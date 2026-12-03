@@ -12,10 +12,11 @@ save them to calibration.json (see scripts/calibration.py).
 
     .venv/bin/python scripts/calibrate.py drone-axes
     .venv/bin/python scripts/calibrate.py drone-hover
-    .venv/bin/python scripts/calibrate.py dog --pi http://100.74.30.90:8080
+    .venv/bin/python scripts/calibrate.py dog
     .venv/bin/python scripts/calibrate.py show
 
-Run drone steps from Apple Terminal on the drone's Wi-Fi. Ctrl+C lands / stops the dog.
+Addresses default to the travel router (--net direct: drone's own Wi-Fi + Tailscale dog;
+--drone / --pi override). Run drone steps from Apple Terminal. Ctrl+C lands / stops the dog.
 """
 
 import argparse
@@ -238,22 +239,23 @@ def main(argv=None) -> int:
     p = argparse.ArgumentParser(description=__doc__,
                                 formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("step", choices=["drone-axes", "drone-hover", "dog", "show"])
-    p.add_argument("--pi", help="dog's web server, for the dog step")
+    from tello_xgo_bridge import network
+    network.add_args(p)
     args = p.parse_args(argv)
     cal = calibration.load()
     if args.step == "show":
         show(cal)
         return 0
+    net = network.from_args(args)
     try:
         if args.step == "dog":
-            if not args.pi:
-                p.error("the dog step needs --pi http://<dog>:8080")
             from tello_xgo_bridge.xgo_link import XgoLink
-            dog(XgoLink(args.pi), cal)
+            print(f"Dog at {net.pi_url}")
+            dog(XgoLink(net.pi_url), cal)
         else:
             from djitellopy import Tello
-            drone = Tello()
-            print("Connecting to the drone ...")
+            drone = Tello(net.drone)
+            print(f"Connecting to the drone at {net.drone} ...")
             drone.connect()
             try:
                 (drone_axes if args.step == "drone-axes" else drone_hover)(drone, cal)

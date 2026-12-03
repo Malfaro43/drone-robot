@@ -49,10 +49,15 @@ def _finite(value: Any) -> float | None:
 class TelloLink:
     """Live connection to one Tello / RoboMaster TT aircraft.
 
-    :param host: Unused placeholder for API symmetry (Tello is always local UDP).
+    :param host: Drone address for SDK UDP. ``None`` = the default layout's drone
+        (``network.py``): ``192.168.8.189`` on the travel router, ``192.168.10.1``
+        on the drone's own Wi-Fi.
     """
 
-    def __init__(self, host: str = "192.168.10.1") -> None:
+    def __init__(self, host: str | None = None) -> None:
+        if host is None:
+            from .network import resolve
+            host = resolve().drone
         self._host = host
         self._drone: Any = None
         self._lock = threading.Lock()
@@ -72,7 +77,9 @@ class TelloLink:
         except ImportError as exc:
             raise RuntimeError("Install djitellopy on the bridge laptop: pip install djitellopy") from exc
 
-        drone = Tello()
+        # djitellopy files replies under the sender's address: without the host it
+        # listens for 192.168.10.1 and never hears a drone anywhere else.
+        drone = Tello(self._host)
         self._attach(drone)
         drone.connect()
         drone.set_speed(30)
@@ -109,6 +116,12 @@ class TelloLink:
                     pass
             self._drone = None
             self._open = False
+
+    @property
+    def host(self) -> str:
+        """The drone address this link talks to."""
+
+        return self._host
 
     @property
     def drone(self) -> Any:

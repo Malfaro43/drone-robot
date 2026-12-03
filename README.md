@@ -8,11 +8,13 @@ Everything can run in simulation; the real-hardware steps are in [`docs/HARDWARE
 
 ```
 laptop ── run_mission.py
-           ├── drone (Wi-Fi, djitellopy) ── mission.py: search, map, check the route, land on pad A
-           │                                 └─ writes the map + dog route (map.json)
-           └── dog (Tailscale HTTP to the Pi) ── follow_route.py: walk the route by gyro + timing
+           ├── drone (UDP, djitellopy) ── mission.py: search, map, check the route, land on pad A
+           │                               └─ writes the map + dog route (map.json)
+           └── dog (HTTP to the Pi) ── follow_route.py: walk the route by gyro + timing
                  both through tello_xgo_bridge (one session, command lock, dog watchdog)
 ```
+
+- **Network:** laptop, dog and drone all on the GL.iNet travel router (`192.168.8.0/24`): drone `192.168.8.189`, dog `http://192.168.8.228:8080`. Every script takes `--net router|direct`, `--drone` and `--pi`; the defaults live in `tello_xgo_bridge/network.py`. `--net direct` is the older layout: the laptop on the drone's own Wi-Fi (`192.168.10.1`, the only mode with a camera) and the dog over Tailscale. Details: the XGO repo's `docs/NETWORKING.md`.
 
 - **Map frame:** origin = centre of mission pad A (beside the dog), +x = the way pad A's rocket points (the dog faces that way), +y = left, in cm.
 - **Safety rules the code enforces:** the dog only walks a route the drone marked `route_checked` (every square under the dog's body, plus a margin, read while the drone was stopped); the Pi stops the dog if the laptop goes quiet for 1 s; every flight lands in a `finally` and on Ctrl+C.
@@ -30,7 +32,7 @@ laptop ── run_mission.py
 | `scripts/dog/follow_route.py`, `sim_dog.py` | Walks the dog along a route from the laptop; simulated dog |
 | `scripts/calibrate.py`, `calibration.py` | Guided measurements saved to `calibration.json` |
 | `scripts/up_down.py`, `flight_common.py` | First vertical-only test flight; shared preflight checks |
-| `tello_xgo_bridge/` | Laptop bridge: one object for the drone (`.tello`) and the dog (`.xgo`) |
+| `tello_xgo_bridge/` | Laptop bridge: one object for the drone (`.tello`) and the dog (`.xgo`); `network.py` holds their addresses |
 | `pi_xgo_bridge/` | Pi-side command parser and watchdog (a copy lives in the XGO repo's `scripts/xgo_robot/`) |
 | `tello_camera_stream.py` | Drone camera in a browser with a telemetry panel |
 | `docs/HARDWARE_DAY.md` | Runbook for the first session with the real robots |
@@ -42,7 +44,7 @@ laptop ── run_mission.py
 .venv/bin/pip install -r requirements-dev.txt     # runtime + test tools
 ```
 
-Install while you have internet: the drone's Wi-Fi has none.
+Install while you have internet: neither the travel router nor the drone's Wi-Fi has any.
 
 ## Tests
 
@@ -68,17 +70,17 @@ The replay page shows where the drone really is against where it thinks it is, t
 
 Follow [`docs/HARDWARE_DAY.md`](docs/HARDWARE_DAY.md) the first time. In short:
 
-1. **Connect.** Drone expansion-board switch to direct (AP) mode, join its `RMTT-…` Wi-Fi, run from **Apple Terminal** (Ghostty doesn't get the drone's replies). For the dog at the same time, plug in USB Ethernet and run `.venv/bin/python -m tello_xgo_bridge routes` (see `tello_xgo_bridge/README.md`).
+1. **Connect.** Drone and dog on the travel router, the laptop on its 5 GHz name; run from **Apple Terminal** (Ghostty doesn't get the drone's replies). Check the router's client list if an address has changed and pass `--drone` / `--pi`. For the older drone-Wi-Fi layout (`--net direct`), see `tello_xgo_bridge/README.md`.
 2. **Calibrate** (`scripts/calibrate.py`, below). Don't fly a search before `drone-axes`: the map could come out mirrored.
 3. **Lay out:** pad A beside the dog, rocket pointing the way the dog faces; every other pad with its rocket the same way; drone on pad A, nose along the rocket; a well-lit, textured floor.
 4. **Run:**
 
 ```bash
-.venv/bin/python scripts/run_mission.py --pi http://100.74.30.90:8080 --target 2 \
+.venv/bin/python scripts/run_mission.py --target 2 \
     --forward 200 --left 80 --right 60 --dog-width 30
 ```
 
-Or the halves on their own: `scripts/search/find_pad.py` (drone only, writes `map.json`) and `scripts/dog/follow_route.py map.json --pi …` (dog only).
+Or the halves on their own: `scripts/search/find_pad.py` (drone only, writes `map.json`) and `scripts/dog/follow_route.py map.json` (dog only).
 
 ### First flight: straight up and down
 
@@ -96,7 +98,7 @@ The ~80 cm takeoff height is set by the firmware. `--climb` is capped at 50 cm; 
 .venv/bin/python scripts/calibrate.py show                     # what's measured, what's a guess
 .venv/bin/python scripts/calibrate.py drone-axes               # NO flight: hold the drone ~50 cm over pad A, move it by hand
 .venv/bin/python scripts/calibrate.py drone-hover              # short flight over pad A (+ optional box test)
-.venv/bin/python scripts/calibrate.py dog --pi http://100.74.30.90:8080   # turns, then walks ~50 cm; you tape-measure it
+.venv/bin/python scripts/calibrate.py dog                      # turns, then walks ~50 cm; you tape-measure it
 ```
 
 Results go to `calibration.json` (commit it, so everyone uses the same numbers). The real-hardware scripts read it and warn about anything still unmeasured; the simulation and tests don't.
@@ -119,7 +121,7 @@ Results go to `calibration.json` (commit it, so everyone uses the same numbers).
 
 ## Tello camera stream
 
-`tello_camera_stream.py` serves the drone camera with a telemetry card (`/` page, `/stream` MJPEG, `/stats` JSON) at `http://127.0.0.1:8080/`. Run it on its own: only one program may control the drone at a time.
+`tello_camera_stream.py` serves the drone camera with a telemetry card (`/` page, `/stream` MJPEG, `/stats` JSON) at `http://127.0.0.1:8080/`. Run it on its own: only one program may control the drone at a time. It needs the laptop on the drone's own Wi-Fi: the drone has no video in station mode on the travel router.
 
 ```bash
 .venv/bin/python tello_camera_stream.py                 # --camera 0 for a webcam, --verbose for UDP logs
@@ -127,11 +129,11 @@ Results go to `calibration.json` (commit it, so everyone uses the same numbers).
 
 ## Tello + XGO bridge
 
-`tello_xgo_bridge` gives one laptop object for both robots. See [`tello_xgo_bridge/README.md`](tello_xgo_bridge/README.md) for the Wi-Fi + Ethernet routing.
+`tello_xgo_bridge` gives one laptop object for both robots. See [`tello_xgo_bridge/README.md`](tello_xgo_bridge/README.md) for the network layouts.
 
 ```python
 from tello_xgo_bridge import TelloXgoBridge
-with TelloXgoBridge(pi_url="http://100.x.x.x:8080") as bridge:   # always stops the dog at the end
+with TelloXgoBridge() as bridge:          # travel-router addresses; always stops the dog at the end
     bridge.tello.read()                   # drone telemetry (state stream only)
     bridge.tello.drone                    # the djitellopy.Tello, commands serialised
     bridge.xgo.read()                     # dog stats incl. gyro heading
@@ -139,6 +141,19 @@ with TelloXgoBridge(pi_url="http://100.x.x.x:8080") as bridge:   # always stops 
 ```
 
 On the Pi, the XGO repo's `scripts/xgo_robot/` serves `POST /command` with a 1 s watchdog: `cd scripts/xgo_robot && python3 main.py stream`.
+
+## Communication check (nothing moves)
+
+`scripts/comm_check.py` checks the laptop can reach both robots and says what to fix: the laptop's network, the dog (ping, SSH, web server, `GET /stats`, and a `POST /command` the Pi must refuse), the drone (SDK mode, state stream, a query), then both at once. The drone is wrapped so it can only send `command`, `…?` queries and the LED; the dog never gets a speed.
+
+```bash
+.venv/bin/python scripts/comm_check.py              # both robots, router layout
+.venv/bin/python scripts/comm_check.py --no-drone   # dog only (--no-dog: drone only)
+.venv/bin/python scripts/comm_check.py --json       # one JSON report (the robot console uses it)
+scripts/in_terminal.sh scripts/comm_check.py        # macOS: run any script in Apple Terminal
+```
+
+`robot-console.json` lists what the umbrella repo's robot console offers from this repo; keep it in step when adding or renaming scripts.
 
 ## Not yet confirmed on the real robots
 

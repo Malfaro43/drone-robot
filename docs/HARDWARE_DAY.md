@@ -2,14 +2,16 @@
 
 Everything up to now has only run in simulation. This is the order for the first session with the real drone and dog: each step needs the previous one, and each has a pass/fail check. Stop at the first failure; the later steps rely on it. Commands run from `drone-robot/` on the laptop unless they say "on the Pi".
 
-Bring: pad A and the target pad (mission pads), a tape measure, a box at least 15 cm tall, a USB Ethernet adapter + cable to a live jack, charged drone and dog batteries.
+Bring: pad A and the target pad (mission pads), a tape measure, a box at least 15 cm tall, the GL.iNet travel router and its power, charged drone and dog batteries.
+
+**Network (since 2026-12-01):** laptop, dog and drone all join the travel router, one LAN `192.168.8.0/24` with no internet. The scripts default to it (`tello_xgo_bridge/network.py`): drone `192.168.8.189`, dog `http://192.168.8.228:8080`. The full write-up, with MAC addresses and how the drone was put on the router, is the XGO repo's `docs/NETWORKING.md`. The older layout (laptop on the drone's own Wi-Fi, dog over Tailscale) still works with `--net direct` on every script; see step 2.
 
 ## 0. Before the session (no robots)
 
 | Check | How | Pass |
 |---|---|---|
 | Laptop code is current | `git pull` in the umbrella repo, then `git submodule update` | No errors |
-| All tests pass | `.venv/bin/python -m unittest discover -s scripts/search`, `-s scripts/dog`, `-s scripts -p 'test_calibrate.py'`, `.venv/bin/python -m pytest tello_xgo_bridge/tests -q -p no:asyncio -p no:anyio` | All OK |
+| All tests pass | `.venv/bin/python -m pytest` | All OK |
 | What's still a guess | `.venv/bin/python scripts/calibrate.py show` | Lists 11 guesses (normal before calibrating) |
 
 ## 1. Update the Pi (dog powered, standing still)
@@ -17,7 +19,7 @@ Bring: pad A and the target pad (mission pads), a tape measure, a box at least 1
 The dog needs the new `POST /command` handler with its 1 s watchdog (XGO repo, `scripts/xgo_robot/`).
 
 ```bash
-ssh -o ConnectTimeout=8 pi@100.74.30.90
+ssh -o ConnectTimeout=8 pi@192.168.8.228       # on the router; pi@100.74.30.90 over Tailscale
 cd ~/project/xgo_robot_kit_playing_fetch
 git status --short --branch          # on the Pi
 ```
@@ -33,20 +35,24 @@ Then start the server with telemetry on, from inside the package folder (`cd scr
 
 | Check | Pass |
 |---|---|
-| `curl http://100.74.30.90:8080/stats` from the laptop | JSON with `"ok": true` and an `imu.rotation.yaw` |
-| Lift the dog so its feet are off the ground, then send one command and nothing else: `curl -X POST -d '{"walk": 8, "yaw": 0}' http://100.74.30.90:8080/command` | Legs move, then **stop by themselves about 1 s later** (the watchdog) |
-| `curl -X POST -d '{"walk": 40, "yaw": 0}' http://100.74.30.90:8080/command` | Refused with a 400 error; nothing moves |
+| `curl http://192.168.8.228:8080/stats` from the laptop | JSON with `"ok": true` and an `imu.rotation.yaw` |
+| Lift the dog so its feet are off the ground, then send one command and nothing else: `curl -X POST -d '{"walk": 8, "yaw": 0}' http://192.168.8.228:8080/command` | Legs move, then **stop by themselves about 1 s later** (the watchdog) |
+| `curl -X POST -d '{"walk": 40, "yaw": 0}' http://192.168.8.228:8080/command` | Refused with a 400 error; nothing moves |
 
 If the legs don't stop by themselves, **stop here**: the dog would keep walking whenever the laptop drops out.
 
 ## 2. Network: drone and dog at the same time
 
-Join the drone's `RMTT-…` Wi-Fi, plug in USB Ethernet, open **Apple Terminal** (Ghostty can't receive the drone's replies).
+The drone must already be in station mode on the router's 2.4 GHz name (it keeps that until a 5 s power-button reset; `docs/NETWORKING.md` in the XGO repo has the `ap` command). The dog's Pi joins the 5 GHz name. Join the laptop to the router's 5 GHz name too and open **Apple Terminal**: Ghostty can't receive the drone's replies, on the router too.
 
 | Check | How | Pass |
 |---|---|---|
-| Routes split | `.venv/bin/python -m tello_xgo_bridge routes` (then `routes apply` with sudo if it says so) | Tello on Wi-Fi, uplink on Ethernet |
-| Both answer | `.venv/bin/python scripts/search/find_pad.py --check` in one window, `curl …/stats` in another | Live drone readings and dog JSON at the same time |
+| Router sees both | Client list at `http://192.168.8.1` | The Pi (`D8:3A:DD:62:FA:69`) and the drone (`48:1C:B9:98:FB:35`, listed as Unknown) |
+| Both answer | `.venv/bin/python scripts/search/find_pad.py --check` in one window, `curl http://192.168.8.228:8080/stats` in another | Live drone readings and dog JSON at the same time |
+
+The router gives out addresses by DHCP. If either one differs from the defaults, pass `--drone <ip>` / `--pi <ip>` to every script. **The drone camera doesn't work in station mode** (no `streamon`); `tello_camera_stream.py` needs the drone back on its own Wi-Fi.
+
+**Older layout, `--net direct`:** join the drone's `RMTT-…` Wi-Fi, plug in USB Ethernet to a jack with internet for Tailscale, and run `.venv/bin/python -m tello_xgo_bridge routes` (then `routes apply` with sudo if it says so). Don't run `routes apply` on the router layout.
 
 ## 3. Drone calibration, no flying: `drone-axes`
 
@@ -78,7 +84,7 @@ Pass: it saves `go_y_sign`, `pad_range_cm`, `tof_noise_cm`, `baro_noise_cm`, and
 Clear 1 m around the dog, on the floor it will walk on. Stay by it.
 
 ```bash
-.venv/bin/python scripts/calibrate.py dog --pi http://100.74.30.90:8080
+.venv/bin/python scripts/calibrate.py dog
 ```
 
 It stands still 5 s (gyro drift), turns a few times, then walks straight ~50 cm. Mark the front feet when it asks, and type the distance it walked in cm.
@@ -108,7 +114,7 @@ Then the same with the default `--glide 5` (long moves). Compare the time taken 
 Use `first.json` from step 6 (`route_checked` must be true). Lift the drone off pad A. The dog stands beside pad A (default `--start 0,30`: 30 cm to its left), facing the rocket direction.
 
 ```bash
-.venv/bin/python scripts/dog/follow_route.py first.json --pi http://100.74.30.90:8080 --start 0,30
+.venv/bin/python scripts/dog/follow_route.py first.json --start 0,30
 ```
 
 Pass: the dog ends within ~20 cm of the target pad. Note how far off it was; that's the number the next stage (final approach with the dog's camera) has to close.
@@ -118,7 +124,7 @@ Pass: the dog ends within ~20 cm of the target pad. Note how far off it was; tha
 Put the box between pad A and the target, leaving a gap of at least 70 cm on one side (dog 30 cm + 10 cm margin each side + half a square).
 
 ```bash
-.venv/bin/python scripts/run_mission.py --pi http://100.74.30.90:8080 --target 2 \
+.venv/bin/python scripts/run_mission.py --target 2 \
     --forward 200 --left 80 --right 60 --dog-width 30
 ```
 

@@ -1,13 +1,22 @@
 # Tello and XGO bridge
 
-This package runs on **your laptop**. It is one Python object that can **read** and **write** both the Tello drone and the XGO dog. The dog is still reached over **Tailscale**. The drone is still reached over **its own Wi-Fi**.
+This package runs on **your laptop**. It is one Python object that can **read** and **write** both the Tello drone and the XGO dog: UDP to the drone, HTTP to the dog.
+
+## Where the robots are (`network.py`)
+
+| Layout | Laptop joins | Drone | Dog | Camera |
+|---|---|---|---|---|
+| `router` (default) | Travel router `GL-SFT1200-501-5G` (or a cable in its **LAN** port) | `192.168.8.189` (station mode) | `http://192.168.8.228:8080` | No |
+| `direct` | The drone's `TELLO-…` / `RMTT-…` Wi-Fi, plus USB Ethernet with internet | `192.168.10.1` | `http://100.74.30.90:8080` (Tailscale) | Yes |
+
+On the router everything is one LAN: no Tailscale, no route juggling. It has no internet, so install packages beforehand. Addresses come from the router's DHCP and can change: check the client list at `http://192.168.8.1` (match by MAC; see the XGO repo's `docs/NETWORKING.md`) and pass the new one. In Python: `TelloXgoBridge(pi_url=..., tello_host=...)`; in scripts, `--drone` / `--pi` (`--pi` takes a bare IP too). `--net direct` switches a script to the second row.
 
 ## The Python interface (start here)
 
 ```python
 from tello_xgo_bridge import TelloXgoBridge
 
-bridge = TelloXgoBridge(pi_url="http://100.x.x.x:8080")  # Pi Tailscale IP
+bridge = TelloXgoBridge()                 # router layout; or pi_url=..., tello_host=...
 bridge.open()
 bridge.tello.read()                 # battery, attitude, height, …
 bridge.tello.write("battery?")      # one Tello SDK text command
@@ -31,8 +40,14 @@ bridge.close()
 | Command | What it does |
 |--------|----------------|
 | `python -m tello_xgo_bridge` | Prints the API reminder above |
-| `python -m tello_xgo_bridge routes` | Shows whether Wi-Fi and Ethernet are split correctly |
-| `python -m tello_xgo_bridge routes apply` | Fixes routing (Windows: Administrator; macOS: `sudo`) |
+| `python -m tello_xgo_bridge routes` | `direct` layout only: shows whether Wi-Fi and Ethernet are split correctly |
+| `python -m tello_xgo_bridge routes apply` | `direct` layout only: fixes routing (Windows: Administrator; macOS: `sudo`) |
+
+Don't run `routes apply` on the travel router: it plans for the drone on `192.168.10.0/24` and can move your default route onto Ethernet.
+
+---
+
+**Everything below is about the older `direct` layout**: the laptop on the drone's own Wi-Fi, the dog over Tailscale.
 
 ## What you buy (both Windows laptop and school MacBook)
 
@@ -73,14 +88,14 @@ Guest Wi-Fi **isolates** devices from each other. That is why the Pi is reached 
 
 Ethernet is only helpful if that jack gives your laptop **internet**. Some jacks are locked down. If `routes` shows an uplink but Tailscale still fails, the jack may not be the path you need.
 
-## Session checklist
+## Session checklist (`direct` layout)
 
 1. Power on the Tello; join its Wi-Fi on the laptop.
 2. Plug USB Ethernet + cable into a live jack.
 3. `python -m tello_xgo_bridge routes` → expect Tello on Wi-Fi, uplink on Ethernet.
 4. `python -m tello_xgo_bridge routes apply` if the plan says the Tello stole the default route.
 5. On the Pi: `python3 main.py stream`.
-6. Use `TelloXgoBridge` in your script.
+6. Use `TelloXgoBridge(pi_url="http://100.74.30.90:8080", tello_host="192.168.10.1")`, or `--net direct` on the scripts.
 
 ## Tests
 

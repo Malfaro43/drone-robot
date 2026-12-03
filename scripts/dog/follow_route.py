@@ -16,9 +16,12 @@ and the dog's own alignment code learns it the same way).
 Map frame = the drone's: origin pad A, +x the way pad A's rocket points, +y left. The dog
 starts at --start (cm), facing +x.
 
-    .venv/bin/python scripts/dog/follow_route.py map.json --pi http://100.74.30.90:8080 \
-        --start 0,30 --walk-speed-cm 6.5
+    .venv/bin/python scripts/dog/follow_route.py map.json --start 0,30 --walk-speed-cm 6.5
+    .venv/bin/python scripts/dog/follow_route.py map.json --net direct  # dog over Tailscale
     .venv/bin/python scripts/dog/follow_route.py map.json --sim         # simulated dog
+
+The dog's address defaults to the travel router's (tello_xgo_bridge/network.py); --pi
+overrides it.
 
 Safety: refuses a route the drone didn't fully check; stops the dog on Ctrl+C, on any
 error, if the heading can't be read, or when the time limit runs out. The Pi keeps the
@@ -30,6 +33,12 @@ import json
 import math
 import sys
 import time
+from pathlib import Path
+
+if str(Path(__file__).resolve().parents[2]) not in sys.path:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))  # repo root
+
+from tello_xgo_bridge import network  # noqa: E402
 
 WALK = 8                 # xgolib walk speed value (chase.py's default; Lite max 25)
 TURN = 16                # xgolib turn speed value (chase.py's default; Lite max 100)
@@ -224,7 +233,7 @@ def main(argv=None) -> int:
     p = argparse.ArgumentParser(description=__doc__,
                                 formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("map", help="map.json written by find_pad.py")
-    p.add_argument("--pi", help="dog's web server, e.g. http://100.74.30.90:8080")
+    network.add_args(p, drone=False)
     p.add_argument("--sim", action="store_true", help="drive a simulated dog instead")
     p.add_argument("--start", default="0,30",
                    help="dog's starting spot x,y cm from pad A (default 0,30: beside it, "
@@ -250,19 +259,20 @@ def main(argv=None) -> int:
         follower = RouteFollower(dog, args.walk_speed_cm or dog.cm_per_s(WALK), start=(sx, sy),
                                  clock=dog.clock, sleep=dog.sleep, max_seconds=args.max_seconds)
     else:
-        here = __import__("pathlib").Path(__file__).resolve()
-        sys.path[:0] = [str(here.parents[1]), str(here.parents[2])]
+        sys.path.insert(0, str(Path(__file__).resolve().parents[1]))  # scripts/: calibration
         import calibration
         global MIN_TURN
         cal = calibration.load()
         MIN_TURN = calibration.value(cal, "dog", "min_turn")
         if args.walk_speed_cm is None:
             args.walk_speed_cm = calibration.value(cal, "dog", "walk_cm_per_s")
-        if not args.pi or not args.walk_speed_cm:
-            p.error("a real dog needs --pi and a walking speed: run scripts/calibrate.py dog "
+        if not args.walk_speed_cm:
+            p.error("a real dog needs a walking speed: run scripts/calibrate.py dog "
                     "or pass --walk-speed-cm")
         from tello_xgo_bridge.xgo_link import XgoLink
-        dog = XgoLink(args.pi)
+        pi_url = network.from_args(args).pi_url
+        print(f"Dog at {pi_url}")
+        dog = XgoLink(pi_url)
         follower = RouteFollower(dog, args.walk_speed_cm, start=(sx, sy),
                                  max_seconds=args.max_seconds)
 

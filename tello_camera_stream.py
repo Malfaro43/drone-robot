@@ -686,9 +686,13 @@ def _run_tello(
     hub: LiveHub,
     verbose: bool = False,
     wifi_refresh_s: float = DEFAULT_WIFI_REFRESH_S,
+    host: str = "192.168.10.1",
 ) -> None:
     """Connect to a Tello, start video, publish frames to ``hub``, and block until ``stop``.
 
+    :param host: Drone address. Video only arrives in AP mode (``192.168.10.1``, the
+        laptop on the drone's own Wi-Fi); in station mode on the travel router the
+        drone answers commands and telemetry but sends no video.
     :param bind: HTTP bind address (informational; HTTP server started by caller).
     :param port: HTTP port (informational).
     :param stop: Set externally to end the capture loop.
@@ -709,8 +713,13 @@ def _run_tello(
 
     import cv2
 
-    print("Connecting to Tello (join the drone Wi‑Fi first: usually TELLO-…)…")
-    drone = Tello()
+    if host == "192.168.10.1":
+        print(f"Connecting to Tello at {host} (join the drone Wi‑Fi first: TELLO-… / RMTT-…)…")
+    else:
+        print(f"Connecting to Tello at {host}. WARNING: on the travel router (station mode) the "
+              "drone sends no video; telemetry still works. For video put it back in AP mode "
+              "and use --net direct.")
+    drone = Tello(host)
     drone.connect()
     drone.streamon()
     reader = drone.get_frame_read()
@@ -834,6 +843,9 @@ def main(argv: list[str] | None = None) -> int:
         metavar="SEC",
         help="Minimum seconds between wifi? queries (0 = every telemetry poll, original pacing; default: 0).",
     )
+    from tello_xgo_bridge import network
+
+    network.add_args(parser, dog=False, default="direct")  # video needs AP mode
     args = parser.parse_args(argv)
 
     hub = LiveHub()
@@ -864,6 +876,7 @@ def main(argv: list[str] | None = None) -> int:
                 hub,
                 verbose=args.verbose,
                 wifi_refresh_s=args.wifi_interval,
+                host=network.from_args(args).drone,
             )
     except KeyboardInterrupt:
         stop.set()

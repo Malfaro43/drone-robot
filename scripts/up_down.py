@@ -4,11 +4,13 @@ Take off (the drone rises to ~80 cm on its own) and land again right away.
 Optionally climb a little higher and/or hover first.
 No forward/back/sideways commands are sent at any point.
 
-Usage (Mac joined to the drone's TELLO-xxxxxx / RMTT-xxxxxx Wi-Fi, run from
-Apple Terminal: Ghostty lacks macOS Local Network permission and gets no replies):
+Usage (Mac on the travel router with the drone, or on the drone's own Wi-Fi with
+--net direct; run from Apple Terminal: Ghostty lacks macOS Local Network permission
+and gets no replies):
     .venv/bin/python scripts/up_down.py --check     # connect + battery only, no flight
     .venv/bin/python scripts/up_down.py             # fly: take off, land immediately
     .venv/bin/python scripts/up_down.py --climb 20 --hover 1
+    .venv/bin/python scripts/up_down.py --check --net direct    # drone's own Wi-Fi
 
 Ctrl+C at any time during flight sends a normal land command.
 """
@@ -16,10 +18,14 @@ Ctrl+C at any time during flight sends a normal land command.
 import argparse
 import sys
 import time
+from pathlib import Path
 
 from djitellopy import Tello
 
-from flight_common import MAX_TEMP_C, countdown, land_now, preflight
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))  # repo root: tello_xgo_bridge
+
+from flight_common import MAX_TEMP_C, countdown, land_now, preflight  # noqa: E402
+from tello_xgo_bridge import network  # noqa: E402
 
 MAX_CLIMB_CM = 50     # keep indoor tests low; SDK allows 20-500
 MIN_CLIMB_CM = 20     # SDK minimum for move_up/move_down
@@ -44,13 +50,15 @@ def main() -> int:
                         help="seconds to wait before takeoff (Ctrl+C cancels)")
     parser.add_argument("--ignore-temp", action="store_true",
                         help=f"fly even if the drone reports {MAX_TEMP_C}C or more")
+    network.add_args(parser, dog=False)
     args = parser.parse_args()
 
     if args.climb != 0 and not MIN_CLIMB_CM <= args.climb <= MAX_CLIMB_CM:
         parser.error(f"--climb must be 0 or between {MIN_CLIMB_CM} and {MAX_CLIMB_CM}")
 
-    tello = Tello()
-    print("Connecting to drone at 192.168.10.1 ...")
+    host = network.from_args(args).drone
+    tello = Tello(host)
+    print(f"Connecting to drone at {host} ...")
     tello.connect()
     status(tello, "connected")
 

@@ -10,13 +10,14 @@ then the dog walks it.
   5. Dog: walk the route from --dog-start (scripts/dog/follow_route.py through bridge.xgo).
 
     .venv/bin/python scripts/run_mission.py --sim                       # simulated drone + dog
-    .venv/bin/python scripts/run_mission.py --pi http://100.74.30.90:8080 --target 2 \
+    .venv/bin/python scripts/run_mission.py --target 2 \
         --forward 200 --left 80 --right 60 --dog-width 30 --walk-speed-cm 6.5
 
 Setup (see README): pad A beside the dog, rocket pointing the way the dog faces; drone on
-pad A; laptop on the drone's Wi-Fi with a second connection to reach the dog (Tailscale);
-on the Pi, `python3 main.py stream` with the /command handler. Run from Apple Terminal.
-Ctrl+C lands the drone / stops the dog at any point.
+pad A; laptop, dog and drone on the travel router (default addresses in
+tello_xgo_bridge/network.py; --net direct for the drone's own Wi-Fi + Tailscale dog,
+--drone / --pi to override); on the Pi, `python3 main.py stream` with the /command
+handler. Run from Apple Terminal. Ctrl+C lands the drone / stops the dog at any point.
 """
 
 import argparse
@@ -68,7 +69,7 @@ def run_sim(args) -> int:
 
 
 def run_real(args) -> int:
-    from tello_xgo_bridge import TelloXgoBridge
+    from tello_xgo_bridge import TelloXgoBridge, network
 
     missing = calibration.apply_to_flight(args.cal)
     follow_route.MIN_TURN = calibration.value(args.cal, "dog", "min_turn")
@@ -80,13 +81,14 @@ def run_real(args) -> int:
                        "Type 'fly anyway' to continue: ")
         if answer.strip().lower() != "fly anyway":
             return 1
-    bridge = TelloXgoBridge(pi_url=args.pi)
+    bridge = TelloXgoBridge.from_network(network.from_args(args))
     stats = bridge.xgo.read()
     if not stats.get("ok"):
-        print(f"The dog doesn't answer ({stats.get('error')}). Not flying.")
+        print(f"The dog doesn't answer at {bridge.xgo.base_url} ({stats.get('error')}). "
+              "Not flying.")
         return 1
-    print(f"Dog answers: battery {stats.get('battery_percent')}%.")
-    print("Connecting to the drone ...")
+    print(f"Dog answers at {bridge.xgo.base_url}: battery {stats.get('battery_percent')}%.")
+    print(f"Connecting to the drone at {bridge.tello.host} ...")
     bridge.open()
     try:
         drone = bridge.tello.drone
@@ -170,7 +172,8 @@ def main(argv=None) -> int:
                                 formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--sim", action="store_true", help="simulated drone and dog")
     p.add_argument("--scenario", default="box", help="simulated room (see simulate.py --list)")
-    p.add_argument("--pi", help="dog's web server, e.g. http://100.74.30.90:8080")
+    from tello_xgo_bridge import network
+    network.add_args(p)
     p.add_argument("--target", type=int, help="target pad ID (1-8)")
     p.add_argument("--origin", type=int, default=1, help="pad A's ID (default 1)")
     p.add_argument("--forward", type=float)
@@ -203,7 +206,7 @@ def main(argv=None) -> int:
     if args.obstacle_signal is None:
         args.obstacle_signal = ("tof+baro" if calibration.value(args.cal, "drone", "auto_climb")
                                 else "tof")
-    missing = [n for n in ("pi", "target", "forward", "left", "right", "walk_speed_cm")
+    missing = [n for n in ("target", "forward", "left", "right", "walk_speed_cm")
                if getattr(args, n) is None]
     if missing:
         p.error("a real run needs " + ", ".join("--" + n.replace("_", "-") for n in missing))

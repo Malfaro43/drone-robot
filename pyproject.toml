@@ -4,6 +4,7 @@ testpaths = [
     "scripts/search",
     "scripts/dog",
     "scripts/test_calibrate.py",
+    "scripts/test_comm_check.py",
     "tello_xgo_bridge/tests",
 ]
 # collect unittest-style test_*.py modules too

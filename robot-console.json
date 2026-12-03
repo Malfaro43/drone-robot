@@ -1,0 +1,483 @@
+{
+  "title": "Drone + laptop bridge",
+  "python": ".venv/bin/python",
+  "setup": "cd drone-robot && /opt/homebrew/bin/python3.13 -m venv .venv && .venv/bin/pip install -r requirements-dev.txt",
+  "network": {
+    "module": "tello_xgo_bridge/network.py"
+  },
+  "status": {
+    "run": [
+      "scripts/comm_check.py",
+      "--json",
+      "--rounds",
+      "0"
+    ],
+    "network_args": [
+      "net",
+      "drone",
+      "pi"
+    ],
+    "uses": [
+      "dog",
+      "drone"
+    ],
+    "skip": {
+      "dog": "--no-dog",
+      "drone": "--no-drone"
+    }
+  },
+  "cameras": [
+    {
+      "robot": "drone",
+      "title": "Drone camera",
+      "url": "http://127.0.0.1:{port}/stream",
+      "start": "camera",
+      "note": "Video may only work on the drone's own Wi-Fi."
+    }
+  ],
+  "scripts": [
+    {
+      "id": "comm-check",
+      "title": "Communication check",
+      "group": "Checks",
+      "description": "Checks that both robots answer, a few times in a row.",
+      "run": [
+        "scripts/comm_check.py"
+      ],
+      "network_args": [
+        "net",
+        "drone",
+        "pi"
+      ],
+      "uses": [
+        "dog",
+        "drone"
+      ],
+      "args": [
+        {
+          "name": "rounds",
+          "type": "int",
+          "default": 5,
+          "label": "Rounds"
+        },
+        {
+          "name": "led",
+          "type": "bool",
+          "label": "Blink the drone's light"
+        },
+        {
+          "name": "no-dog",
+          "type": "bool",
+          "label": "Skip the dog"
+        },
+        {
+          "name": "no-drone",
+          "type": "bool",
+          "label": "Skip the drone"
+        }
+      ]
+    },
+    {
+      "id": "drone-connect",
+      "title": "Drone check",
+      "group": "Checks",
+      "description": "Connects to the drone and shows battery, height and temperature.",
+      "run": [
+        "scripts/up_down.py",
+        "--check"
+      ],
+      "network_args": [
+        "net",
+        "drone"
+      ],
+      "uses": [
+        "drone"
+      ],
+      "more": true
+    },
+    {
+      "id": "pad-readout",
+      "title": "Pad readout",
+      "group": "Checks",
+      "description": "Live pad position and floor distance while you move the drone by hand.",
+      "run": [
+        "scripts/search/find_pad.py",
+        "--check"
+      ],
+      "network_args": [
+        "net",
+        "drone"
+      ],
+      "uses": [
+        "drone"
+      ],
+      "long_running": true,
+      "more": true
+    },
+    {
+      "id": "calibration-show",
+      "title": "Show calibration",
+      "group": "Calibration",
+      "description": "What's measured so far and what's still a guess.",
+      "run": [
+        "scripts/calibrate.py",
+        "show"
+      ],
+      "more": true
+    },
+    {
+      "id": "calibrate-drone-axes",
+      "title": "Drone directions",
+      "group": "Calibration",
+      "description": "Motors off. Hold the drone 50 cm over pad A and follow the prompts.",
+      "run": [
+        "scripts/calibrate.py",
+        "drone-axes"
+      ],
+      "network_args": [
+        "net",
+        "drone"
+      ],
+      "uses": [
+        "drone"
+      ],
+      "interactive": true
+    },
+    {
+      "id": "calibrate-drone-hover",
+      "title": "Drone flight",
+      "group": "Calibration",
+      "description": "Short flight over pad A to measure how the drone moves.",
+      "run": [
+        "scripts/calibrate.py",
+        "drone-hover"
+      ],
+      "network_args": [
+        "net",
+        "drone"
+      ],
+      "uses": [
+        "drone"
+      ],
+      "moves": [
+        "drone"
+      ],
+      "interactive": true
+    },
+    {
+      "id": "calibrate-dog",
+      "title": "Dog speed",
+      "group": "Calibration",
+      "description": "The dog turns, then walks about 50 cm. You type how far it went.",
+      "run": [
+        "scripts/calibrate.py",
+        "dog"
+      ],
+      "network_args": [
+        "net",
+        "pi"
+      ],
+      "uses": [
+        "dog"
+      ],
+      "moves": [
+        "dog"
+      ],
+      "interactive": true
+    },
+    {
+      "id": "up-down",
+      "title": "Take off and land",
+      "group": "Drone",
+      "description": "Rises to about 80 cm and lands. No sideways moves.",
+      "run": [
+        "scripts/up_down.py"
+      ],
+      "network_args": [
+        "net",
+        "drone"
+      ],
+      "uses": [
+        "drone"
+      ],
+      "moves": [
+        "drone"
+      ],
+      "args": [
+        {
+          "name": "climb",
+          "type": "int",
+          "default": 0,
+          "label": "Extra climb, cm"
+        },
+        {
+          "name": "hover",
+          "type": "float",
+          "default": 0,
+          "label": "Hover, seconds"
+        }
+      ]
+    },
+    {
+      "id": "find-pad",
+      "title": "Find a pad",
+      "group": "Drone",
+      "description": "Searches for the target pad, maps the floor and lands back on pad A.",
+      "run": [
+        "scripts/search/find_pad.py"
+      ],
+      "network_args": [
+        "net",
+        "drone"
+      ],
+      "uses": [
+        "drone"
+      ],
+      "moves": [
+        "drone"
+      ],
+      "args": [
+        {
+          "name": "target",
+          "type": "int",
+          "required": true,
+          "label": "Target pad"
+        },
+        {
+          "name": "forward",
+          "type": "float",
+          "required": true,
+          "label": "Search ahead, cm"
+        },
+        {
+          "name": "left",
+          "type": "float",
+          "required": true,
+          "label": "Search left, cm"
+        },
+        {
+          "name": "right",
+          "type": "float",
+          "required": true,
+          "label": "Search right, cm"
+        },
+        {
+          "name": "dog-width",
+          "type": "float",
+          "default": 30,
+          "required": true,
+          "label": "Dog width, cm"
+        },
+        {
+          "name": "out",
+          "type": "str",
+          "default": "map.json",
+          "label": "Save map as"
+        }
+      ]
+    },
+    {
+      "id": "camera",
+      "title": "Drone camera",
+      "group": "Drone",
+      "description": "Turns on the drone's video. Needs the drone's own Wi-Fi.",
+      "run": [
+        "tello_camera_stream.py"
+      ],
+      "network_args": [
+        "net",
+        "drone"
+      ],
+      "uses": [
+        "drone"
+      ],
+      "long_running": true,
+      "link": "http://127.0.0.1:{port}/",
+      "args": [
+        {
+          "name": "port",
+          "type": "int",
+          "default": 8080,
+          "label": "Port"
+        }
+      ],
+      "hidden": true
+    },
+    {
+      "id": "follow-route",
+      "title": "Walk the route",
+      "group": "Dog",
+      "description": "Walks the dog along the route from a saved map.",
+      "run": [
+        "scripts/dog/follow_route.py"
+      ],
+      "network_args": [
+        "net",
+        "pi"
+      ],
+      "uses": [
+        "dog"
+      ],
+      "moves": [
+        "dog"
+      ],
+      "args": [
+        {
+          "name": "map",
+          "flag": null,
+          "type": "str",
+          "default": "map.json",
+          "required": true,
+          "label": "Map file"
+        },
+        {
+          "name": "start",
+          "type": "str",
+          "default": "0,30",
+          "label": "Dog's start, cm (x,y)"
+        }
+      ]
+    },
+    {
+      "id": "mission",
+      "title": "Whole mission",
+      "group": "Drone and dog",
+      "description": "The drone finds the target and maps a route, then the dog walks it.",
+      "run": [
+        "scripts/run_mission.py"
+      ],
+      "network_args": [
+        "net",
+        "drone",
+        "pi"
+      ],
+      "uses": [
+        "dog",
+        "drone"
+      ],
+      "moves": [
+        "drone",
+        "dog"
+      ],
+      "interactive": true,
+      "args": [
+        {
+          "name": "target",
+          "type": "int",
+          "required": true,
+          "label": "Target pad"
+        },
+        {
+          "name": "forward",
+          "type": "float",
+          "required": true,
+          "label": "Search ahead, cm"
+        },
+        {
+          "name": "left",
+          "type": "float",
+          "required": true,
+          "label": "Search left, cm"
+        },
+        {
+          "name": "right",
+          "type": "float",
+          "required": true,
+          "label": "Search right, cm"
+        },
+        {
+          "name": "dog-width",
+          "type": "float",
+          "default": 30,
+          "label": "Dog width, cm"
+        },
+        {
+          "name": "dog-start",
+          "type": "str",
+          "default": "0,30",
+          "label": "Dog's start, cm (x,y)"
+        }
+      ]
+    },
+    {
+      "id": "sim-mission",
+      "title": "Simulated mission",
+      "group": "Practice",
+      "description": "The whole mission with pretend robots.",
+      "run": [
+        "scripts/run_mission.py",
+        "--sim"
+      ],
+      "args": [
+        {
+          "name": "scenario",
+          "type": "choice",
+          "choices": [
+            "room",
+            "box",
+            "climb",
+            "drift",
+            "overshoot"
+          ],
+          "default": "box",
+          "label": "Room"
+        }
+      ]
+    },
+    {
+      "id": "sim-replay",
+      "title": "Replay page",
+      "group": "Practice",
+      "description": "Runs a pretend search and opens a page that replays it.",
+      "run": [
+        "scripts/search/simulate.py"
+      ],
+      "args": [
+        {
+          "name": "scenario",
+          "type": "choice",
+          "choices": [
+            "room",
+            "box",
+            "climb",
+            "drift",
+            "overshoot",
+            "random"
+          ],
+          "default": "box",
+          "label": "Room"
+        }
+      ],
+      "more": true
+    },
+    {
+      "id": "stress",
+      "title": "Stress test",
+      "group": "Practice",
+      "description": "Runs the mission in many random rooms and scores it.",
+      "run": [
+        "scripts/search/stress.py"
+      ],
+      "args": [
+        {
+          "name": "rooms",
+          "type": "int",
+          "default": 200,
+          "label": "Rooms"
+        }
+      ],
+      "more": true
+    },
+    {
+      "id": "tests",
+      "title": "Unit tests",
+      "group": "Practice",
+      "description": "All of the drone code's tests.",
+      "run": [
+        "-m",
+        "pytest"
+      ],
+      "more": true
+    }
+  ]
+}

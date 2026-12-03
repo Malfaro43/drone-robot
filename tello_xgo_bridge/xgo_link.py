@@ -1,5 +1,5 @@
 """
-Read and write the XGO over Tailscale HTTP.
+Read and write the XGO over HTTP (travel-router LAN or Tailscale; see ``network.py``).
 
 Purpose:
     The dog's motors live on the Pi serial port, so the laptop calls the Pi's
@@ -14,7 +14,7 @@ Purpose:
     resend the command several times a second.
 
 Key terms:
-    - pi_url: Base URL such as ``http://100.x.x.x:8080`` (no trailing path).
+    - pi_url: Base URL such as ``http://192.168.8.228:8080`` (no trailing path).
     - Stats JSON: The same payload the live browser panel uses.
 
 Exports:
@@ -44,6 +44,12 @@ class XgoLink:
     def __init__(self, pi_url: str, timeout_s: float = 3.0) -> None:
         self._base = pi_url.rstrip("/")
         self._timeout = timeout_s
+
+    @property
+    def base_url(self) -> str:
+        """The dog's server, e.g. ``http://192.168.8.228:8080``."""
+
+        return self._base
 
     def read(self) -> dict[str, Any]:
         """Fetch ``GET /stats`` from the Pi.

@@ -18,7 +18,8 @@ Flight:
     .venv/bin/python scripts/search/find_pad.py --target 2 --forward 200 --left 60 --right 60 \
         --dog-width 30
 
-Run from Apple Terminal on the drone's Wi-Fi. Ctrl+C lands at any point.
+Run from Apple Terminal, on the travel router (default) or the drone's own Wi-Fi
+(--net direct). Ctrl+C lands at any point.
 """
 
 import argparse
@@ -27,9 +28,11 @@ import sys
 import time
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent))  # scripts/: flight_common, calibration
+HERE = Path(__file__).resolve().parent
+sys.path[:0] = [str(HERE.parent), str(HERE.parent.parent)]  # scripts/, repo root
 
 from flight_common import countdown, preflight  # noqa: E402
+from tello_xgo_bridge import network  # noqa: E402
 
 # The mission itself lives in mission.py; these names are re-exported for older imports.
 from mission import CELL, MAX_GLIDE, Mission, MissionError  # noqa: E402, F401
@@ -94,6 +97,7 @@ def main(argv=None) -> int:
     p.add_argument("--out", default="map.json", help="where to save the map and flight log")
     p.add_argument("--countdown", type=int, default=5)
     p.add_argument("--ignore-temp", action="store_true")
+    network.add_args(p, dog=False)
     args = p.parse_args(argv)
 
     if not args.check:
@@ -124,8 +128,9 @@ def main(argv=None) -> int:
                                 else "tof")
 
     from djitellopy import Tello
-    tello = Tello()
-    print("Connecting to drone at 192.168.10.1 ...")
+    host = network.from_args(args).drone
+    tello = Tello(host)
+    print(f"Connecting to drone at {host} ...")
     tello.connect()
     try:
         if args.check:

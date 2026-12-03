@@ -13,8 +13,9 @@ DJI RoboMaster TT (Tello Talent) and an XGO Lite dog, both driven from the lapto
 ## Environment
 
 - Use `.venv/bin/python` (Python 3.13). Python 3.14 is the system default, but don't use it for this project. Setup: `.venv/bin/pip install -r requirements-dev.txt`.
-- The drone is at `192.168.10.1` in AP mode. Commands go over UDP 8889, state comes back on 8890, and video on 11111. Run drone scripts from **Apple Terminal**: Ghostty has no macOS Local Network permission and never gets the drone's replies.
-- The dog's Pi is reached over Tailscale (`http://100.74.30.90:8080`); see the XGO repo's `AGENTS.md` before touching it.
+- **Network (since 2026-12-01):** laptop, dog and drone share the GL.iNet travel router's LAN `192.168.8.0/24` (no internet). Drone `192.168.8.189` in station mode (no camera), dog `http://192.168.8.228:8080`. Addresses live only in `tello_xgo_bridge/network.py`; every script takes `--net router|direct`, `--drone`, `--pi`. Don't hardcode an address or call `Tello()` without a host: djitellopy files replies by sender address, so a bare `Tello()` never hears a drone that isn't at `192.168.10.1`. Source of truth: the XGO repo's `docs/NETWORKING.md` (it holds the Wi-Fi password; don't copy that into this repo).
+- `--net direct` is the older layout: drone AP mode at `192.168.10.1` (needed for video), dog over Tailscale `100.74.30.90`. Commands go over UDP 8889, state comes back on 8890, and video on 11111. Run drone scripts from **Apple Terminal** in either layout: Ghostty has no macOS Local Network permission and never gets the drone's replies.
+- See the XGO repo's `AGENTS.md` before touching the Pi (`ssh pi@192.168.8.228` on the router).
 
 ## Tests
 
