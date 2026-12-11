@@ -37,6 +37,13 @@ def test_direct_layout_is_the_drone_wifi_plus_tailscale() -> None:
     assert net.pi_url == "http://100.74.30.90:8080"
 
 
+def test_split_layout_is_drone_wifi_plus_dog_on_the_router_cable() -> None:
+    net = parse(["--net", "split"])
+    assert net.drone == "192.168.10.1"                       # drone's own Wi-Fi (video)
+    assert net.pi_url == network.LAYOUTS["router"].pi_url    # dog still on the router
+    assert set(network.LABELS) == set(network.LAYOUTS)       # every layout has a name
+
+
 def test_flags_override_the_layout() -> None:
     net = parse(["--net", "direct", "--drone", "192.168.8.50", "--pi", "http://10.0.0.9:9000/"])
     assert net == network.Network("192.168.8.50", "http://10.0.0.9:9000")
@@ -95,6 +102,36 @@ def test_tello_link_connects_to_its_host(monkeypatch: pytest.MonkeyPatch) -> Non
     TelloLink("192.168.8.189").open()
     TelloLink().open()
     assert made == ["192.168.8.189", network.LAYOUTS["router"].drone]
+
+
+def test_read_only_drone_refuses_everything_that_moves() -> None:
+    from tello_xgo_bridge.readonly import READ_ONLY, WITH_VIDEO, MotionRefused, guard
+
+    class Drone:
+        def __init__(self) -> None:
+            self.sent: list[str] = []
+
+        def send_command_with_return(self, command: str, timeout: int = 7) -> str:
+            self.sent.append(command)
+            return "ok"
+
+    moves = ["takeoff", "land", "go 20 0 0 30", "rc 0 0 0 0", "motoron", "emergency",
+             "up 20", "cw 90", "flip l", "throwfly", "ap GL x", "EXT mled l r 2.5 hi"]
+    video = ["streamon", "streamoff", "setbitrate 2", "setresolution low", "setfps middle"]
+    for allow, extra in ((READ_ONLY, []), (WITH_VIDEO, video)):
+        drone = guard(Drone(), allow)
+        for cmd in moves + (video if allow is READ_ONLY else ["setbitrate 9", "setfps 30"]):
+            with pytest.raises(MotionRefused):
+                drone.send_command_with_return(cmd)
+        for cmd in ["command", "battery?", "wifi?", "EXT led 0 255 0", *extra]:
+            drone.send_command_with_return(cmd)
+        assert drone.sent == ["command", "battery?", "wifi?", "EXT led 0 255 0", *extra]
+
+
+def test_camera_page_wraps_the_drone_read_only() -> None:
+    source = (ROOT / "tello_camera_stream.py").read_text()
+    assert "guard(Tello(host), WITH_VIDEO" in source
+    assert "get_frame_read" not in source     # its own TelloVideo reader, which recovers
 
 
 def test_bridge_defaults_and_overrides() -> None:

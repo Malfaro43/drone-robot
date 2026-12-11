@@ -31,6 +31,8 @@ from typing import Any
 
 WALK_MAX = 25.0   # XGO Lite xgolib speed limits (same as pi_xgo_bridge.remote_command)
 YAW_MAX = 100.0
+ROLL_MAX = 20.0   # body tilt limits, degrees (xgolib attitude, XGO Lite)
+PITCH_MAX = 10.0
 
 
 class XgoLink:
@@ -94,8 +96,28 @@ class XgoLink:
             return {"ok": False, "error": f"walk must be within ±{WALK_MAX:g} and yaw within "
                                           f"±{YAW_MAX:g} (xgolib speed values); not sent."}
 
+        return self._command({"walk": walk, "yaw": yaw})
+
+    def tilt(self, roll: float = 0.0, pitch: float = 0.0) -> dict[str, Any]:
+        """Lean the dog's body, feet planted (no walking): ``{"tilt": {...}}``.
+
+        Like walking, it must be resent several times a second: the Pi levels the
+        body again when commands stop for 1 s.
+
+        :param roll: Degrees, -20..20 (clamped).
+        :param pitch: Degrees, -10..10 (clamped).
+        :returns: Parsed JSON response from the Pi, or ``{"ok": False, ...}``.
+        """
+
+        roll = max(-ROLL_MAX, min(ROLL_MAX, float(roll)))
+        pitch = max(-PITCH_MAX, min(PITCH_MAX, float(pitch)))
+        return self._command({"tilt": {"roll": round(roll, 2), "pitch": round(pitch, 2)}})
+
+    def _command(self, payload: dict[str, Any]) -> dict[str, Any]:
+        """POST one JSON command to the Pi's ``/command``."""
+
         url = f"{self._base}/command"
-        body = json.dumps({"walk": walk, "yaw": yaw}).encode("utf-8")
+        body = json.dumps(payload).encode("utf-8")
         request = urllib.request.Request(
             url,
             data=body,

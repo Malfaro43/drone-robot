@@ -35,6 +35,9 @@ class FakeDog:
     def turn(self, value: float) -> None:
         self.calls.append(("yaw", value))
 
+    def attitude(self, axes, values) -> None:
+        self.calls.append(("attitude", tuple(axes), tuple(values)))
+
 
 def test_stop_command() -> None:
     parsed = parse_remote_command({"walk": 0, "yaw": 0})
@@ -108,3 +111,43 @@ def test_watchdog_close_stops_moving_dog() -> None:
     wd.command(parse_remote_command({"walk": 0, "yaw": 20}))
     wd.close()
     assert dog.stopped
+
+
+def test_tilt_leans_the_body_without_walking() -> None:
+    parsed = parse_remote_command({"tilt": {"roll": 12.5, "pitch": -4}})
+    assert parsed == ParsedCommand(stop=False, tilt=(12.5, -4.0))
+    dog = FakeDog()
+    apply_parsed_command(dog, parsed)
+    assert dog.calls == [("attitude", ("r", "p"), (12.5, -4.0))]
+    assert not dog.stopped
+    assert parse_remote_command({"tilt": {"roll": -3}}).tilt == (-3.0, 0.0)
+
+
+def test_tilt_limits() -> None:
+    for bad in ({"tilt": {"roll": 21}}, {"tilt": {"roll": 0, "pitch": 11}}, {"tilt": 5},
+                {"tilt": {"pitch": 2}}, {"tilt": {"roll": True}}):
+        with pytest.raises(ValueError):
+            parse_remote_command(bad)
+    assert parse_remote_command({"tilt": {"roll": -20, "pitch": 10}}).tilt == (-20.0, 10.0)
+
+
+def test_watchdog_levels_a_tilted_dog_when_commands_stop() -> None:
+    dog, clock, wd = make_watchdog()
+    wd.command(parse_remote_command({"tilt": {"roll": 10, "pitch": 0}}))
+    clock.t = 0.9
+    assert not wd.check()
+    clock.t = 1.2
+    assert wd.check()
+    assert dog.calls[-1] == ("attitude", ("r", "p"), (0, 0))
+    assert not dog.stopped                     # it wasn't walking: only levelled
+    assert not wd.check()
+
+
+def test_level_tilt_needs_no_watchdog_and_close_levels() -> None:
+    dog, clock, wd = make_watchdog()
+    wd.command(parse_remote_command({"tilt": {"roll": 0, "pitch": 0}}))
+    clock.t = 10
+    assert not wd.check()                      # already level
+    wd.command(parse_remote_command({"tilt": {"roll": -8}}))
+    wd.close()
+    assert dog.calls[-1] == ("attitude", ("r", "p"), (0, 0))

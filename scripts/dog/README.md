@@ -29,3 +29,15 @@ For each leg the dog turns on the spot until the gyro says it faces the next way
 ## Simulated dog (`sim_dog.py`)
 
 Same `read`/`write` interface as the bridge's `XgoLink`. Uses the measured start-up delay (~0.6 s) and turn rates (~19°/s at 20, ~32°/s at 40); the walking speed (0.8 cm/s per walk unit), veer and gyro drift are guesses you can change.
+
+## Dog copies the drone's tilt (`mirror_tilt.py`)
+
+Hold the drone and tilt it: the dog leans the same way, feet planted (xgolib `attitude`, `POST /command` `{"tilt": {"roll": deg, "pitch": deg}}`). The drone is read-only (it can't fly); the dog never walks. Tilt is clamped to the dog's ±20° roll and ±10° pitch, small wobbles under 1° are ignored, and the dog is levelled on Ctrl+C, when the drone's readings stop for 1 s, and by the Pi's watchdog if the laptop goes quiet. Needs the dog's server running (and the Pi's `remote_command.py` with tilt support).
+
+```bash
+.venv/bin/python scripts/dog/mirror_tilt.py                 # router layout
+.venv/bin/python scripts/dog/mirror_tilt.py --flip-roll     # if it leans the opposite way
+.venv/bin/python scripts/dog/mirror_tilt.py --no-pitch --gain 0.5
+```
+
+Which way is positive on each robot hasn't been checked on hardware: if the dog leans away from the drone's tilt, use `--flip-roll` / `--flip-pitch`.

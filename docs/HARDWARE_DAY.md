@@ -50,7 +50,7 @@ The drone must already be in station mode on the router's 2.4 GHz name (it keeps
 | Router sees both | Client list at `http://192.168.8.1` | The Pi (`D8:3A:DD:62:FA:69`) and the drone (`48:1C:B9:98:FB:35`, listed as Unknown) |
 | Both answer | `.venv/bin/python scripts/search/find_pad.py --check` in one window, `curl http://192.168.8.228:8080/stats` in another | Live drone readings and dog JSON at the same time |
 
-The router gives out addresses by DHCP. If either one differs from the defaults, pass `--drone <ip>` / `--pi <ip>` to every script. **The drone camera doesn't work in station mode** (no `streamon`); `tello_camera_stream.py` needs the drone back on its own Wi-Fi.
+The router gives out addresses by DHCP. If either one differs from the defaults, pass `--drone <ip>` / `--pi <ip>` to every script. The drone camera works in station mode, alongside the dog's: `tello_camera_stream.py` reopens the video by itself after a Wi-Fi drop (its output says "Drone video stopped ... / is back"). The robot console can show both cameras at once.
 
 **Older layout, `--net direct`:** join the drone's `RMTT-…` Wi-Fi, plug in USB Ethernet to a jack with internet for Tailscale, and run `.venv/bin/python -m tello_xgo_bridge routes` (then `routes apply` with sudo if it says so). Don't run `routes apply` on the router layout.
 

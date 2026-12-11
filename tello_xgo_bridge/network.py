@@ -9,11 +9,15 @@ Purpose:
 Layouts:
     - ``router`` (default, since 1 Dec 2026): laptop, dog and drone all join the
       GL.iNet travel router, one LAN ``192.168.8.0/24`` with no internet. The drone
-      is in station mode (SDK ``ap <ssid> <password>``) and has **no camera** in that
-      mode. No Tailscale and no ``routes apply`` needed.
+      is in station mode (SDK ``ap <ssid> <password>``); its video came through there
+      on 7 Dec 2026, so both cameras can run on the router. No Tailscale and no ``routes apply`` needed.
     - ``direct``: the laptop joins the drone's own ``TELLO-…`` / ``RMTT-…`` Wi-Fi
       (drone at ``192.168.10.1``, camera works); the dog is reached over Tailscale,
       which needs a second connection with internet (see ``README.md``).
+    - ``split``: fallback if station-mode video is unreliable. The drone is back on its own Wi-Fi and the laptop's Wi-Fi joins it; the dog stays on the travel
+      router and the laptop reaches it with a USB Ethernet cable in the router's LAN
+      port. Two separate subnets (``192.168.10.0/24`` on Wi-Fi, ``192.168.8.0/24`` on
+      the cable), so the Mac routes each robot out the right port by itself.
 
     The router hands out addresses by DHCP, so they can change after a reboot.
     When one stops answering, find the robot by MAC in the router's client list
@@ -49,10 +53,12 @@ class Network:
 LAYOUTS: dict[str, Network] = {
     "router": Network(drone="192.168.8.189", pi_url=f"http://192.168.8.228:{PI_PORT}"),
     "direct": Network(drone="192.168.10.1", pi_url=f"http://100.74.30.90:{PI_PORT}"),
+    "split": Network(drone="192.168.10.1", pi_url=f"http://192.168.8.228:{PI_PORT}"),
 }
 DEFAULT_LAYOUT = "router"
 # Short names for people (the robot console shows these).
-LABELS = {"router": "Travel router", "direct": "Drone's own Wi-Fi"}
+LABELS = {"router": "Travel router", "direct": "Drone's own Wi-Fi",
+          "split": "Drone Wi-Fi + cable"}
 
 
 def normalise_pi_url(text: str) -> str:

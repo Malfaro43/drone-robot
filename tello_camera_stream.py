@@ -32,6 +32,7 @@ Dependencies:
 from __future__ import annotations
 
 import argparse
+from collections import deque
 import json
 import logging
 import math
@@ -52,6 +53,52 @@ DEFAULT_PORT = 8080
 DEFAULT_TELEMETRY_HZ = 4.0
 # ``wifi?`` each telemetry tick (same pacing as earlier builds). Set >0 via CLI to throttle.
 DEFAULT_WIFI_REFRESH_S = 0.0
+
+# Drone video arrives as raw H.264 over UDP 11111. ``overrun_nonfatal`` + a large FIFO:
+# a burst the decoder can't keep up with drops packets instead of ending the stream.
+VIDEO_URL = "udp://@0.0.0.0:11111?overrun_nonfatal=1&fifo_size=50000"
+VIDEO_OPEN_TIMEOUT_S = 5.0   # wait this long for the first video when (re)opening
+FPS_WINDOW_S = 2.0           # the Video reading counts frames received over this long
+VIDEO_STALL_S = 3.0          # no video this long = stalled: re-send streamon and reopen
+# The drone heats up sitting on the ground (no airflow), faster with video on, and
+# switches itself off when too hot: it then drops off Wi-Fi with no warning.
+HOT_C = 90.0
+
+# Video quality flags -> SDK commands (RoboMaster TT / Tello EDU, SDK 3.0).
+BITRATES = {"auto": "0", "1": "1", "2": "2", "3": "3", "4": "4", "5": "5"}   # Mbps
+RESOLUTIONS = {"480p": "low", "720p": "high"}
+FRAME_RATES = {"5": "low", "15": "middle", "30": "high"}
+VIDEO_SETTING_NAMES = {
+    **{("setbitrate", v): ("auto bitrate" if k == "auto" else f"{k} Mbps") for k, v in BITRATES.items()},
+    **{("setresolution", v): k for k, v in RESOLUTIONS.items()},
+    **{("setfps", v): f"{k} fps" for k, v in FRAME_RATES.items()},
+}
+
+
+# Measured 2026-12-08 on the travel router: at 30 fps (any bitrate) or 720p the drone's
+# Wi-Fi overflowed (60-82 % ping loss, picture smearing and stalling); at 2 Mbps / 480p /
+# 15 fps it delivered a steady 12-13 frames/s with 6 % loss. On its own Wi-Fi it copes
+# with full quality, so that's left as the drone has it.
+ROUTER_QUALITY = {"bitrate": "2", "resolution": "480p", "fps": "15"}
+AP_HOST = "192.168.10.1"   # the drone's address on its own Wi-Fi
+
+
+def video_quality(bitrate: Optional[str], resolution: Optional[str], fps: Optional[str],
+                  host: str = AP_HOST) -> dict[str, str]:
+    """SDK commands for the video settings: the ones given, else the router-safe ones when
+    the drone is on a router (any address but its own Wi-Fi's)."""
+    if host != AP_HOST:
+        bitrate = bitrate or ROUTER_QUALITY["bitrate"]
+        resolution = resolution or ROUTER_QUALITY["resolution"]
+        fps = fps or ROUTER_QUALITY["fps"]
+    out = {}
+    if bitrate:
+        out["setbitrate"] = BITRATES[bitrate]
+    if resolution:
+        out["setresolution"] = RESOLUTIONS[resolution]
+    if fps:
+        out["setfps"] = FRAME_RATES[fps]
+    return out
 
 # --- HTML: same layout/CSS vocabulary as XGO ``PAGE_HTML``; content tuned for Tello -------
 
@@ -354,7 +401,8 @@ class StreamHandler(BaseHTTPRequestHandler):
         :returns: None
         """
 
-        sys.stderr.write("[tello-stream] " + (format % args) + "\n")
+        # Never let a closed stderr (the console that started us has gone) break a request.
+        _safe_call(lambda: sys.stderr.write("[tello-stream] " + (format % args) + "\n"))
 
 
 class CameraHTTPServer(ThreadingHTTPServer):
@@ -482,8 +530,15 @@ class TelloTelemetryPoller:
         drone: object,
         poll_hz: float = DEFAULT_TELEMETRY_HZ,
         wifi_refresh_s: float = DEFAULT_WIFI_REFRESH_S,
+        command_lock: Optional[threading.Lock] = None,
+        extra: Optional[Callable[[], dict[str, Any]]] = None,
     ) -> None:
         self._drone = drone
+        self._extra = extra          # more readings merged into each snapshot (video health)
+        self._hot = False
+        # ``wifi?`` is a command with a reply; share a lock with anything else that sends
+        # commands (the video restart) so replies aren't handed to the wrong caller.
+        self._command_lock = command_lock or threading.Lock()
         self._interval = 1.0 / max(poll_hz, 0.25)
         self._wifi_refresh_s = max(wifi_refresh_s, 0.0)
         self._last_wifi_mono = -1e9
@@ -502,7 +557,23 @@ class TelloTelemetryPoller:
         """
 
         with self._lock:
-            return json.loads(json.dumps(_json_safe(self._snapshot), allow_nan=False))
+            snap = dict(self._snapshot)
+        if self._extra is not None:
+            snap["video"] = _safe_call(self._extra, None)
+        return json.loads(json.dumps(_json_safe(snap), allow_nan=False))
+
+    def _check_heat(self, temp: Any) -> None:
+        """Say once when the drone gets hot enough to switch itself off."""
+        t = _finite_or_none(temp)
+        if t is None:
+            return
+        if t >= HOT_C and not self._hot:
+            self._hot = True
+            _safe_call(lambda: print(
+                f"Drone is very hot ({t:.0f} °C): it may switch itself off. Turn the camera "
+                "off or give it airflow (a fan) until it cools.", flush=True))
+        elif t < HOT_C - 5:
+            self._hot = False
 
     def close(self) -> None:
         """Stop the poller thread.
@@ -558,9 +629,11 @@ class TelloTelemetryPoller:
                     elif t_hi is not None:
                         temp = float(t_hi)
 
+                self._check_heat(temp)
                 now_mono = time.monotonic()
                 if self._wifi_refresh_s <= 0.0 or now_mono - self._last_wifi_mono >= self._wifi_refresh_s:
-                    self._wifi_snr_cache = _safe_call(lambda: d.query_wifi_signal_noise_ratio(), None)
+                    with self._command_lock:
+                        self._wifi_snr_cache = _safe_call(lambda: d.query_wifi_signal_noise_ratio(), None)
                     self._last_wifi_mono = now_mono
                 wifi = self._wifi_snr_cache
 
@@ -667,6 +740,119 @@ class WebcamTelemetryPoller:
             time.sleep(0.25)
 
 
+class TelloVideo:
+    """The drone's H.264 video, decoded in the background; keeps only the newest frame.
+
+    djitellopy's own reader stops for good on the first corrupt packet or after 5 s
+    without video, so on a busy router the picture froze after a moment. This one skips
+    packets it can't decode and, when no video arrives for ``stall_s``, reopens the
+    stream and calls ``restart`` (which re-sends ``streamon``).
+
+    :param restart: Called after a stall, before reopening (e.g. send ``streamon``).
+    :param opener: Returns a PyAV container; defaults to opening ``url`` (tests pass fakes).
+    :param say: Where to report a stall and the recovery (the console shows stdout).
+    """
+
+    def __init__(
+        self,
+        restart: Callable[[], Any],
+        url: str = VIDEO_URL,
+        stall_s: float = VIDEO_STALL_S,
+        open_timeout_s: float = VIDEO_OPEN_TIMEOUT_S,
+        opener: Optional[Callable[[], Any]] = None,
+        say: Callable[[str], Any] = print,
+    ) -> None:
+        self._restart = restart
+        self._url = url
+        self._stall_s = stall_s
+        self._open_timeout_s = open_timeout_s
+        self._open = opener or self._av_open
+        self._say = say
+        self._cv = threading.Condition()
+        self._frame: Any = None
+        self._seq = 0
+        self._last_frame_t: Optional[float] = None
+        self._recent: deque = deque()     # arrival times over the last FPS_WINDOW_S
+        self.restarts = 0
+        self._stop = threading.Event()
+        self._thread = threading.Thread(target=self._loop, name="tello-video", daemon=True)
+
+    def start(self) -> "TelloVideo":
+        self._thread.start()
+        return self
+
+    def close(self) -> None:
+        self._stop.set()
+        with self._cv:
+            self._cv.notify_all()
+        self._thread.join(timeout=self._open_timeout_s + self._stall_s + 1.0)
+
+    def stats(self) -> dict[str, Any]:
+        """Video health for ``/stats``: frame rate, age of the newest frame, restarts."""
+        with self._cv:
+            now = time.monotonic()
+            age = None if self._last_frame_t is None else now - self._last_frame_t
+            # frames actually received recently: bursts after a hiccup don't inflate it
+            fps = sum(1 for t in self._recent if now - t <= FPS_WINDOW_S) / FPS_WINDOW_S
+            return {"fps": round(fps, 1), "age_s": None if age is None else round(age, 1),
+                    "frames": self._seq, "restarts": self.restarts}
+
+    def wait_next(self, last: int, timeout: float) -> tuple[int, Any]:
+        """``(sequence, BGR frame)`` once a frame newer than ``last`` arrives, or on timeout."""
+        with self._cv:
+            if self._seq == last and not self._stop.is_set():
+                self._cv.wait(timeout)
+            return self._seq, self._frame
+
+    def _av_open(self) -> Any:
+        import av
+
+        return av.open(self._url, timeout=(self._open_timeout_s, self._stall_s))
+
+    def _loop(self) -> None:
+        import av
+
+        receiving = None      # None until the first open, then True/False
+        while not self._stop.is_set():
+            reason = "no video"
+            container = None
+            try:
+                container = self._open()
+                for packet in container.demux(container.streams.video[0]):
+                    if self._stop.is_set():
+                        break
+                    try:
+                        frames = packet.decode()
+                    except av.FFmpegError:
+                        continue      # a lost packet; the next keyframe repairs the picture
+                    for frame in frames:
+                        image = frame.to_ndarray(format="bgr24")
+                        now = time.monotonic()
+                        with self._cv:
+                            self._recent.append(now)
+                            while self._recent and now - self._recent[0] > FPS_WINDOW_S:
+                                self._recent.popleft()
+                            self._frame, self._seq, self._last_frame_t = image, self._seq + 1, now
+                            self._cv.notify_all()
+                        if receiving is not True:
+                            if receiving is False:
+                                self._say("Drone video is back.")
+                            receiving = True
+            except (av.FFmpegError, OSError, IndexError) as exc:
+                reason = str(exc) or type(exc).__name__
+            finally:
+                if container is not None:
+                    _safe_call(container.close)
+            if self._stop.is_set():
+                break
+            if receiving is not False:
+                self._say(f"Drone video stopped ({reason}); restarting it ...")
+            receiving = False
+            self.restarts += 1
+            _safe_call(self._restart)
+            self._stop.wait(0.5)
+
+
 def _configure_djitellopy_logging(verbose: bool = False) -> None:
     """Set djitellopy log levels so routine command traffic does not flood stderr.
 
@@ -687,12 +873,16 @@ def _run_tello(
     verbose: bool = False,
     wifi_refresh_s: float = DEFAULT_WIFI_REFRESH_S,
     host: str = "192.168.10.1",
+    quality: Optional[dict[str, str]] = None,
 ) -> None:
     """Connect to a Tello, start video, publish frames to ``hub``, and block until ``stop``.
 
-    :param host: Drone address. Video only arrives in AP mode (``192.168.10.1``, the
-        laptop on the drone's own Wi-Fi); in station mode on the travel router the
-        drone answers commands and telemetry but sends no video.
+    :param quality: SDK video settings to send before ``streamon``, e.g.
+        ``{"setbitrate": "2", "setresolution": "low", "setfps": "middle"}``. On the router
+        the full-rate stream overflows the drone's Wi-Fi (frames lost, picture smears).
+
+    :param host: Drone address: ``192.168.10.1`` on the drone's own Wi-Fi (AP mode), or
+        its router address in station mode (video was seen there on 2026-12-07).
     :param bind: HTTP bind address (informational; HTTP server started by caller).
     :param port: HTTP port (informational).
     :param stop: Set externally to end the capture loop.
@@ -716,33 +906,61 @@ def _run_tello(
     if host == "192.168.10.1":
         print(f"Connecting to Tello at {host} (join the drone Wi‑Fi first: TELLO-… / RMTT-…)…")
     else:
-        print(f"Connecting to Tello at {host}. WARNING: on the travel router (station mode) the "
-              "drone sends no video; telemetry still works. For video put it back in AP mode "
-              "and use --net direct.")
-    drone = Tello(host)
-    drone.connect()
-    drone.streamon()
-    reader = drone.get_frame_read()
+        print(f"Connecting to Tello at {host} (on the travel router)…")
+    from tello_xgo_bridge.readonly import WITH_VIDEO, guard
 
-    poller = TelloTelemetryPoller(drone, wifi_refresh_s=wifi_refresh_s)
+    # The camera page never flies: only SDK mode, queries and streamon/streamoff can
+    # reach the drone; takeoff, rc, motoron and the rest raise before they're sent.
+    drone = guard(Tello(host), WITH_VIDEO, "the camera page")
+    try:
+        drone.connect()
+    except Exception as exc:  # no reply / no route: say what to check, not a traceback
+        _safe_call(lambda: drone.end(), None)
+        raise SystemExit(
+            f"The drone didn't answer at {host} ({exc}). Check it's on and on this network: "
+            "on the travel router it's listed as Unknown (48:1C:B9:98:FB:35) at "
+            "http://192.168.8.1. If it was reset it's on its own Wi-Fi (TELLO-…): join that "
+            "and use --net direct."
+        ) from None
+    commands = threading.Lock()   # one command/reply at a time (telemetry + video restart)
+
+    def restart_video() -> None:
+        if stop.is_set():
+            return
+        with commands:   # one try, short timeout: drone.streamon() retries for ~20 s
+            drone.send_command_with_return("streamon", timeout=3)
+
+    for command, value in (quality or {}).items():
+        reply = drone.send_command_with_return(f"{command} {value}", timeout=3)
+        if str(reply).strip().lower() != "ok":
+            print(f"The drone didn't take '{command} {value}' ({reply}); keeping its setting.")
+    if quality:
+        print("Video: " + ", ".join(VIDEO_SETTING_NAMES.get((c, v), f"{c} {v}")
+                                    for c, v in quality.items()))
+    drone.streamon()
+    video = TelloVideo(restart_video).start()
+    poller = TelloTelemetryPoller(drone, wifi_refresh_s=wifi_refresh_s, command_lock=commands,
+                                  extra=video.stats)
     server = start_http_server(bind, port, hub, stop, poller)
 
     print(f"Open http://127.0.0.1:{port}/ in a browser (or http://<your-LAN-IP>:{port}/).")
     print("Ctrl+C to stop.")
 
     try:
+        seen = 0
         while not stop.is_set():
-            frame = reader.frame
-            if frame is None or (hasattr(frame, "size") and frame.size == 0):
-                time.sleep(0.01)
-                continue
-            hub.publish(frame)
+            seq, frame = video.wait_next(seen, timeout=0.5)
+            if seq != seen and frame is not None:   # only new frames: no re-encoding repeats
+                seen = seq
+                hub.publish(frame)
     finally:
         stop.set()
         hub.wake()
+        video.close()
         poller.close()
-        _safe_call(lambda: drone.streamoff(), None)
-        drone.end()
+        with commands:
+            _safe_call(lambda: drone.streamoff(), None)
+        _safe_call(drone.end)        # the drone may be gone (off, out of range): still clean up
         server.shutdown()
 
 
@@ -843,18 +1061,25 @@ def main(argv: list[str] | None = None) -> int:
         metavar="SEC",
         help="Minimum seconds between wifi? queries (0 = every telemetry poll, original pacing; default: 0).",
     )
+    router = "on the router: {}; on the drone's own Wi-Fi: the drone's setting"
+    parser.add_argument("--bitrate", choices=list(BITRATES), default=None,
+                        help="video Mbps (default " + router.format(ROUTER_QUALITY["bitrate"]) + ")")
+    parser.add_argument("--resolution", choices=list(RESOLUTIONS), default=None,
+                        help="default " + router.format(ROUTER_QUALITY["resolution"]))
+    parser.add_argument("--fps", choices=list(FRAME_RATES), default=None,
+                        help="frames per second (default " + router.format(ROUTER_QUALITY["fps"]) + ")")
     from tello_xgo_bridge import network
 
-    network.add_args(parser, dog=False, default="direct")  # video needs AP mode
+    network.add_args(parser, dog=False)  # video works on the router and on the drone's Wi-Fi
     args = parser.parse_args(argv)
 
     hub = LiveHub()
     stop = threading.Event()
 
     def handle_sigint(*_a: object) -> None:
-        print("\nStopping…", file=sys.stderr)
-        stop.set()
+        stop.set()          # first: printing can fail if whoever started us is gone
         hub.wake()
+        _safe_call(lambda: print("\nStopping…", file=sys.stderr, flush=True))
 
     try:
         import signal
@@ -877,6 +1102,8 @@ def main(argv: list[str] | None = None) -> int:
                 verbose=args.verbose,
                 wifi_refresh_s=args.wifi_interval,
                 host=network.from_args(args).drone,
+                quality=video_quality(args.bitrate, args.resolution, args.fps,
+                                      host=network.from_args(args).drone),
             )
     except KeyboardInterrupt:
         stop.set()

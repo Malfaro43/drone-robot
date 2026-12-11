@@ -14,13 +14,16 @@ Purpose:
 Key terms:
     - Stop: Both ``walk`` and ``yaw`` are near zero, matching ``ObjectChaser`` when
       the dog should stand still.
+    - Tilt: ``{"tilt": {"roll": deg, "pitch": deg}}`` leans the body with the feet
+      planted (xgolib ``attitude``; XGO Lite limits ±20 roll, ±10 pitch). No walking.
+      If tilt commands stop coming the watchdog levels the body again.
     - Walk and yaw: xgolib speed values, not distances. ``walk`` goes to
       ``move('x', walk)`` (XGO Lite range -25..25; ``chase.py`` uses 8) and
       ``yaw`` to ``turn(yaw)`` (Lite range -100..100, positive turns left; about
       19 deg/s at 20 and 32 deg/s at 40 measured on our dog).
 
 Exports:
-    - ParsedCommand: Either stop or a walk/yaw pair.
+    - ParsedCommand: Stop, a walk/yaw pair, or a body tilt.
     - parse_remote_command: Turn a JSON object into ``ParsedCommand`` or an error.
     - apply_parsed_command: Send one ``ParsedCommand`` to a live ``XGO``.
     - CommandWatchdog: Apply commands and stop the dog when they stop coming.
@@ -37,6 +40,8 @@ from typing import Any, Callable, Optional
 
 WALK_MAX = 25.0     # xgolib VX limit for the XGO Lite
 YAW_MAX = 100.0     # xgolib VYAW limit for the XGO Lite
+ROLL_MAX = 20.0     # xgolib attitude limits for the XGO Lite, degrees
+PITCH_MAX = 10.0
 WATCHDOG_S = 1.0    # stop the dog if no command arrives for this long
 
 
@@ -47,11 +52,13 @@ class ParsedCommand:
     :param stop: True when both channels should command a full stop.
     :param walk: Forward speed value (xgolib units) when ``stop`` is False.
     :param yaw: Turn speed value (xgolib units, positive = left) when ``stop`` is False.
+    :param tilt: ``(roll, pitch)`` in degrees for a tilt command (no walking), else None.
     """
 
     stop: bool
     walk: float = 0.0
     yaw: float = 0.0
+    tilt: Optional[tuple] = None
 
 
 def _as_float(value: Any, field: str) -> float:
@@ -79,6 +86,8 @@ def parse_remote_command(body: dict[str, Any]) -> ParsedCommand:
 
     if not isinstance(body, dict):
         raise ValueError("Body must be a JSON object.")
+    if "tilt" in body:
+        return _parse_tilt(body["tilt"])
     if "walk" not in body or "yaw" not in body:
         raise ValueError('Body must include both "walk" and "yaw".')
 
@@ -96,6 +105,26 @@ def parse_remote_command(body: dict[str, Any]) -> ParsedCommand:
     return ParsedCommand(stop=False, walk=walk, yaw=yaw)
 
 
+def _parse_tilt(tilt: Any) -> ParsedCommand:
+    """Validate ``{"roll": deg, "pitch": deg}`` (pitch optional)."""
+
+    if not isinstance(tilt, dict) or "roll" not in tilt:
+        raise ValueError('tilt must be an object like {"roll": 5, "pitch": 0} (degrees).')
+    roll = _as_float(tilt["roll"], "roll")
+    pitch = _as_float(tilt.get("pitch", 0.0), "pitch")
+    if abs(roll) > ROLL_MAX:
+        raise ValueError(f"roll out of range (±{ROLL_MAX:g} degrees).")
+    if abs(pitch) > PITCH_MAX:
+        raise ValueError(f"pitch out of range (±{PITCH_MAX:g} degrees).")
+    return ParsedCommand(stop=False, tilt=(roll, pitch))
+
+
+def level(dog: object) -> None:
+    """Body back to level (feet stay where they are)."""
+
+    dog.attitude(["r", "p"], [0, 0])  # type: ignore[attr-defined]
+
+
 def apply_parsed_command(dog: object, parsed: ParsedCommand) -> None:
     """Mirror ``ObjectChaser._apply`` for one remote command.
 
@@ -104,6 +133,9 @@ def apply_parsed_command(dog: object, parsed: ParsedCommand) -> None:
     :returns: None.
     """
 
+    if parsed.tilt is not None:
+        dog.attitude(["r", "p"], list(parsed.tilt))  # type: ignore[attr-defined]
+        return
     if parsed.stop:
         dog.stop()  # type: ignore[attr-defined]
         return
@@ -128,6 +160,7 @@ class CommandWatchdog:
         self._lock = threading.Lock()
         self._last = clock()
         self.moving = False
+        self.tilted = False        # body leaning from a tilt command
         self.tripped = 0           # how many times the watchdog had to stop the dog
         self._stop_event = threading.Event()
         self._thread: Optional[threading.Thread] = None
@@ -138,18 +171,30 @@ class CommandWatchdog:
         with self._lock:
             self._run(lambda dog: apply_parsed_command(dog, parsed))
             self._last = self._clock()
-            self.moving = not parsed.stop
+            if parsed.tilt is not None:
+                self.tilted = any(abs(a) > 0.01 for a in parsed.tilt)
+            else:
+                self.moving = not parsed.stop
 
     def check(self) -> bool:
         """One watchdog tick. Returns True if it just stopped the dog."""
 
         with self._lock:
-            if not self.moving or self._clock() - self._last <= self.timeout:
+            if not (self.moving or self.tilted) or self._clock() - self._last <= self.timeout:
                 return False
-            self._run(lambda dog: dog.stop())  # type: ignore[attr-defined]
-            self.moving = False
+            self._make_safe()
             self.tripped += 1
             return True
+
+    def _make_safe(self) -> None:
+        """Stop walking and level the body (caller holds the lock)."""
+
+        if self.moving:
+            self._run(lambda dog: dog.stop())  # type: ignore[attr-defined]
+            self.moving = False
+        if self.tilted:
+            self._run(level)
+            self.tilted = False
 
     def start(self, period: float = 0.1) -> "CommandWatchdog":
         """Run ``check`` in a background thread every ``period`` seconds."""
@@ -166,12 +211,10 @@ class CommandWatchdog:
         return self
 
     def close(self) -> None:
-        """Stop the background thread (the dog is stopped first if moving)."""
+        """Stop the background thread (the dog is stopped and levelled first)."""
 
         with self._lock:
-            if self.moving:
-                self._run(lambda dog: dog.stop())  # type: ignore[attr-defined]
-                self.moving = False
+            self._make_safe()
         self._stop_event.set()
         if self._thread is not None:
             self._thread.join(timeout=1.0)

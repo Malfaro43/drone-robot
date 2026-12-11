@@ -14,7 +14,7 @@ laptop ── run_mission.py
                  both through tello_xgo_bridge (one session, command lock, dog watchdog)
 ```
 
-- **Network:** laptop, dog and drone all on the GL.iNet travel router (`192.168.8.0/24`): drone `192.168.8.189`, dog `http://192.168.8.228:8080`. Every script takes `--net router|direct`, `--drone` and `--pi`; the defaults live in `tello_xgo_bridge/network.py`. `--net direct` is the older layout: the laptop on the drone's own Wi-Fi (`192.168.10.1`, the only mode with a camera) and the dog over Tailscale. Details: the XGO repo's `docs/NETWORKING.md`.
+- **Network:** laptop, dog and drone all on the GL.iNet travel router (`192.168.8.0/24`): drone `192.168.8.189`, dog `http://192.168.8.228:8080`. Every script takes `--net router|direct`, `--drone` and `--pi`; the defaults live in `tello_xgo_bridge/network.py`. `--net direct` is the older layout: the laptop on the drone's own Wi-Fi (`192.168.10.1`) and the dog over Tailscale. `--net split` is a fallback if station-mode video is unreliable: the laptop's Wi-Fi on the drone's own network, and a USB Ethernet cable from the laptop to the travel router's LAN port for the dog. Details: the XGO repo's `docs/NETWORKING.md`.
 
 - **Map frame:** origin = centre of mission pad A (beside the dog), +x = the way pad A's rocket points (the dog faces that way), +y = left, in cm.
 - **Safety rules the code enforces:** the dog only walks a route the drone marked `route_checked` (every square under the dog's body, plus a margin, read while the drone was stopped); the Pi stops the dog if the laptop goes quiet for 1 s; every flight lands in a `finally` and on Ctrl+C.
@@ -121,7 +121,7 @@ Results go to `calibration.json` (commit it, so everyone uses the same numbers).
 
 ## Tello camera stream
 
-`tello_camera_stream.py` serves the drone camera with a telemetry card (`/` page, `/stream` MJPEG, `/stats` JSON) at `http://127.0.0.1:8080/`. Run it on its own: only one program may control the drone at a time. It needs the laptop on the drone's own Wi-Fi: the drone has no video in station mode on the travel router.
+`tello_camera_stream.py` serves the drone camera with a telemetry card (`/` page, `/stream` MJPEG, `/stats` JSON) at `http://127.0.0.1:8080/`. Run it on its own: only one program may control the drone at a time. It works on the travel router (station mode) and on the drone's own Wi-Fi (`--net direct`).
 
 ```bash
 .venv/bin/python tello_camera_stream.py                 # --camera 0 for a webcam, --verbose for UDP logs
@@ -141,6 +141,20 @@ with TelloXgoBridge() as bridge:          # travel-router addresses; always stop
 ```
 
 On the Pi, the XGO repo's `scripts/xgo_robot/` serves `POST /command` with a 1 s watchdog: `cd scripts/xgo_robot && python3 main.py stream`.
+
+## Dog <-> drone link test
+
+`scripts/link/link.py` checks that the laptop can pass messages between the XGO dog and the drone. Nothing flies and the dog doesn't move. Each round it pings the dog over SSH, reads the drone's battery and temperature, sends that reading to the dog and waits for the dog to confirm it. `dog_end.py` is sent to the dog on each run, so the robot needs no setup.
+
+The laptop has to reach both at once: join the drone's Wi-Fi, and keep a second connection with internet (Ethernet or phone tethering) with Tailscale on so the dog is still reachable. Run from Apple Terminal.
+
+```bash
+.venv/bin/python scripts/link/link.py --dog local --no-drone   # offline self-test, no hardware
+.venv/bin/python scripts/link/link.py --no-drone               # dog half only
+.venv/bin/python scripts/link/link.py --no-dog                 # drone half only
+.venv/bin/python scripts/link/link.py --led                    # both; drone LED green/red per round
+.venv/bin/python -m unittest discover -s scripts/link -p 'test_*.py'
+```
 
 ## Communication check (nothing moves)
 

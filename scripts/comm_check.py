@@ -52,17 +52,15 @@ from urllib.parse import urlsplit
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))  # repo root
 
-from tello_xgo_bridge import network  # noqa: E402
+from tello_xgo_bridge import network, readonly  # noqa: E402
+from tello_xgo_bridge.readonly import MotionRefused, READ_ONLY  # noqa: E402
+
+SAFE_DRONE_COMMAND = READ_ONLY   # the only SDK commands this script may send
 
 HTTP_TIMEOUT = 3.0
 PROBE_BODY = {"probe": "comm_check: no walk/yaw, the Pi must refuse this"}
 # The only SDK commands this script may send. No takeoff, go, rc, motoron, emergency ...
-SAFE_DRONE_COMMAND = re.compile(r"^(command|[a-z]+\?|EXT led \d{1,3} \d{1,3} \d{1,3})$")
 GREEN, RED, OFF = (0, 255, 0), (255, 0, 0), (0, 0, 0)
-
-
-class MotionRefused(RuntimeError):
-    """A command outside the read-only allowlist was about to be sent to the drone."""
 
 
 @dataclass
@@ -186,10 +184,18 @@ LOCAL_NETWORK_HINT = ("The robot answers ping, but macOS is blocking this termin
                       "or allow the terminal in System Settings > Privacy & Security > "
                       "Local Network.")
 
-JOIN_HINT = {
+JOIN_HINT = {    # layout -> how to reach the robots (or robot -> hint when they differ)
     "router": "Join the travel router's Wi-Fi, GL-SFT1200-501-5G, or plug into its LAN port.",
     "direct": "Join the drone's own Wi-Fi (TELLO-… or RMTT-…).",
+    "split": {"drone": "Join the drone's own Wi-Fi (TELLO-… or RMTT-…) on this laptop.",
+              "dog": "Plug a USB Ethernet cable from this laptop into the travel router's "
+                     "LAN port (not WAN)."},
 }
+
+
+def join_hint(layout: str, robot: str) -> str:
+    hint = JOIN_HINT.get(layout, JOIN_HINT[network.DEFAULT_LAYOUT])
+    return hint.get(robot, "") if isinstance(hint, dict) else hint
 
 
 # ---- laptop ----------------------------------------------------------------------------
@@ -197,7 +203,6 @@ def check_laptop(net: network.Network, want_dog: bool, want_drone: bool, report:
                  say=print, layout: str = network.DEFAULT_LAYOUT) -> None:
     say("Laptop")
     report.section = "laptop"
-    join = JOIN_HINT.get(layout, JOIN_HINT[network.DEFAULT_LAYOUT])
     targets = []
     if want_dog:
         targets.append(("dog", urlsplit(net.pi_url).hostname or ""))
@@ -208,12 +213,12 @@ def check_laptop(net: network.Network, want_dog: bool, want_drone: bool, report:
         report.facts["laptop"][f"address_to_{name}"] = src
         if src is None:
             report.add(Check(f"route to the {name} ({host})", False, "no route",
-                             "This laptop isn't on any network that reaches the robots. " + join),
+                             "This laptop isn't on any network that reaches the robots. " + join_hint(layout, name)),
                        say)
         elif is_lan_ip(host) and not same_subnet(src, host):
             report.add(Check(f"route to the {name} ({host})", False,
                              f"laptop is on {src}, not on the {name}'s network",
-                             "This laptop is on a different network from the robots. " + join),
+                             "This laptop is on a different network from the robots. " + join_hint(layout, name)),
                        say)
         else:
             report.add(Check(f"route to the {name} ({host})", True, f"laptop uses {src}"), say)
@@ -291,19 +296,8 @@ def check_dog(pi_url: str, report: Report, say=print) -> bool:
 
 # ---- drone -----------------------------------------------------------------------------
 def guard(drone):
-    """Make ``drone`` refuse every SDK command outside the read-only allowlist."""
-    for name in ("send_command_with_return", "send_command_without_return"):
-        original = getattr(drone, name, None)
-        if original is None:
-            continue
-
-        def safe(command, *args, _original=original, **kwargs):
-            if not SAFE_DRONE_COMMAND.match(str(command).strip()):
-                raise MotionRefused(f"comm_check refuses to send {command!r} to the drone")
-            return _original(command, *args, **kwargs)
-
-        setattr(drone, name, safe)
-    return drone
+    """Make ``drone`` refuse every SDK command except SDK mode, queries and the LED."""
+    return readonly.guard(drone, READ_ONLY, "comm_check")
 
 
 def make_tello(host: str):

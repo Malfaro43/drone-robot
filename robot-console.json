@@ -32,7 +32,95 @@
       "title": "Drone camera",
       "url": "http://127.0.0.1:{port}/stream",
       "start": "camera",
-      "note": "Video may only work on the drone's own Wi-Fi."
+      "readings": {
+        "url": "http://127.0.0.1:{port}/stats",
+        "fields": [
+          {
+            "label": "Battery",
+            "path": "telemetry.battery_percent",
+            "unit": "%",
+            "low": 20
+          },
+          {
+            "label": "Temperature",
+            "path": "telemetry.temp_c",
+            "unit": "°C",
+            "high": 85
+          },
+          {
+            "label": "Video",
+            "path": "video.fps",
+            "unit": "fps",
+            "digits": 0,
+            "low": 10
+          },
+          {
+            "label": "Tilt",
+            "path": "telemetry.imu.rotation",
+            "keys": [
+              "roll",
+              "pitch",
+              "yaw"
+            ],
+            "unit": "°",
+            "digits": 0
+          },
+          {
+            "label": "Acceleration",
+            "path": "telemetry.imu.acceleration",
+            "keys": [
+              "x",
+              "y",
+              "z"
+            ],
+            "scale": 0.001,
+            "unit": "g",
+            "digits": 2,
+            "more": true
+          },
+          {
+            "label": "Speed",
+            "path": "telemetry.velocity",
+            "keys": [
+              "x",
+              "y",
+              "z"
+            ],
+            "digits": 0,
+            "more": true
+          },
+          {
+            "label": "Height",
+            "path": "telemetry.height_cm",
+            "unit": "cm",
+            "more": true
+          },
+          {
+            "label": "Floor distance",
+            "path": "telemetry.tof_cm",
+            "unit": "cm",
+            "more": true
+          },
+          {
+            "label": "Flight time",
+            "path": "telemetry.flight_time_s",
+            "unit": "s",
+            "more": true
+          },
+          {
+            "label": "Last frame",
+            "path": "video.age_s",
+            "unit": "s ago",
+            "high": 1,
+            "more": true
+          },
+          {
+            "label": "Video restarts",
+            "path": "video.restarts",
+            "more": true
+          }
+        ]
+      }
     }
   ],
   "scripts": [
@@ -280,7 +368,7 @@
       "id": "camera",
       "title": "Drone camera",
       "group": "Drone",
-      "description": "Turns on the drone's video. Needs the drone's own Wi-Fi.",
+      "description": "Turns on the drone's video. Never flies.",
       "run": [
         "tello_camera_stream.py"
       ],
@@ -335,6 +423,45 @@
           "type": "str",
           "default": "0,30",
           "label": "Dog's start, cm (x,y)"
+        }
+      ]
+    },
+    {
+      "id": "mirror-tilt",
+      "title": "Dog copies drone tilt",
+      "group": "Drone and dog",
+      "description": "Tilt the drone by hand; the dog leans the same way in place.",
+      "run": [
+        "scripts/dog/mirror_tilt.py"
+      ],
+      "network_args": [
+        "net",
+        "drone",
+        "pi"
+      ],
+      "uses": [
+        "dog",
+        "drone"
+      ],
+      "moves": [
+        "dog"
+      ],
+      "long_running": true,
+      "args": [
+        {
+          "name": "no-pitch",
+          "type": "bool",
+          "label": "Side to side only"
+        },
+        {
+          "name": "flip-roll",
+          "type": "bool",
+          "label": "Lean the other way"
+        },
+        {
+          "name": "flip-pitch",
+          "type": "bool",
+          "label": "Lean the other way front to back"
         }
       ]
     },
