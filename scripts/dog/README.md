@@ -65,8 +65,10 @@ A palm counts when MediaPipe says so or when all four fingers are straight (tips
 ```bash
 .venv/bin/python scripts/dog/hand_gestures.py                        # the dog, router layout
 .venv/bin/python scripts/dog/hand_gestures.py --sim --walk            # Mac camera, 3D dog only
-.venv/bin/python scripts/dog/hand_gestures.py --dry-run --source webcam --show   # no dog
+.venv/bin/python scripts/dog/hand_gestures.py --dry-run --source webcam   # no dog
 ```
+
+Start the dog with **Camera only** on (the console's default for "Start the dog"): otherwise the Pi draws its YOLO boxes and labels into the picture the gestures are read from.
 
 The model (`models/gesture_recognizer.task`, 8 MB) downloads on first use: run it once on a Wi-Fi with internet before joining the router.
 
@@ -74,14 +76,13 @@ The model (`models/gesture_recognizer.task`, 8 MB) downloads on first use: run i
 
 ## Simulated dog in 3D (`sim3d.py`)
 
-A 3D XGO Lite in an OpenCV window (no browser, works offline). `SimLink` has the same `read`/`write`/`tilt`/`stop` as `XgoLink`, and every command goes through the Pi's own `pi_xgo_bridge.remote_command` (parser, range checks, 1 s watchdog) into `SimXgo`, a model of the motion board: the body leans at `ATT_RATE` (a guess), walking and turning use the speeds in `sim_dog.py`, and a stopped dog waits 0.6 s before its legs move. In the scenarios its camera leans with the body, so `hand_gestures`' lean correction is exercised; live (`--sim`) the picture comes from the Mac's camera and stays level. The window shows the dog from where you'd stand, plus a front view (lean) and a side view (nose).
+A 3D XGO Lite in an OpenCV window (no browser, works offline). `SimLink` has the same `read`/`write`/`tilt`/`stop` as `XgoLink`, and every command goes through the Pi's own `pi_xgo_bridge.remote_command` (parser, range checks, 1 s watchdog) into `SimXgo`, a model of the motion board: the body leans at `ATT_RATE` (a guess), walking and turning use the speeds in `sim_dog.py`, and a stopped dog waits 0.6 s before its legs move. In the scenarios its camera leans with the body, so `hand_gestures`' lean correction is exercised; live (`--sim`) the picture comes from the Mac's camera and stays level. The page and the window show the dog from where you'd stand, plus a front view (lean) and a side view (nose).
 
 ```bash
-.venv/bin/python scripts/dog/hand_gestures.py --sim --show   # your webcam drives the 3D dog
-.venv/bin/python scripts/dog/hand_gestures.py --sim --source clip.mp4 --record sim.mp4
+.venv/bin/python scripts/dog/hand_gestures.py --sim          # your webcam drives the 3D dog (page)
 .venv/bin/python scripts/dog/sim3d.py                        # the scenarios, in a window
 .venv/bin/python scripts/dog/sim3d.py --record out/          # one .mp4 per scenario
 .venv/bin/python scripts/dog/sim3d.py --list
 ```
 
-**The 3D test suite** is the list `SCENARIOS` in `sim3d.py`: scripted hands go through the real `GestureController` into the simulated dog, and each step checks where the dog ended up (palm at 15° leans it 15°, thumb up raises the nose 10°, pointing up walks only with `--walk`, a fist stops it at once, an unsure "pointing up" never walks, the watchdog levels and stops it when the laptop goes quiet, and a wrong roll sign runs away to the limit until `--flip-roll`). `test_sim3d.py` runs every scenario under pytest, and `sim3d.py` plays the same ones on screen. Body sizes, `ATT_RATE` and the camera's field of view are approximate; the roll/pitch signs are the unchecked ones from `hand_gestures`.
+**The 3D test suite** is the list `SCENARIOS` in `sim3d.py`: scripted hands go through the real `GestureController` into the simulated dog, and each step checks where the dog ended up (palm at 15° leans it 15°, thumb up raises the nose 10°, pointing up walks only with `--walk`, a fist stops it at once, an unsure "pointing up" never walks, the watchdog levels and stops it when the laptop goes quiet, and a wrong roll sign runs away to the limit until `--flip-roll`). `test_sim3d.py` runs every scenario under pytest, and `sim3d.py` plays the same ones on screen. Body sizes and `ATT_RATE` are approximate; the roll/pitch signs are the unchecked ones from `hand_gestures`.

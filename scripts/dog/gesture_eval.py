@@ -1,21 +1,11 @@
 """
-Check the hand-gesture recogniser on labelled photos before trying it on the dog.
+Check the gesture recogniser on labelled photos before trying it on the dog: per gesture,
+how often the hand is found, read correctly, and which dog action it would trigger; then
+whether the hand angle follows rotated palms. Photos: HaGRID (CC BY-SA 4.0), from the
+Hugging Face copy ``cj-mills/hagrid-classification-512p-no-gesture-150k``.
 
-Purpose:
-    Runs ``hand_gestures.GestureReader`` over a folder of labelled hand photos and
-    reports, per gesture, how often the hand is found, how often it's read correctly,
-    and which dog action it would trigger (``--walk`` table included). Then rotates
-    the open-palm photos and checks that the measured hand angle follows the rotation
-    (that angle drives the lean).
-
-    The photos come from HaGRID (HAnd Gesture Recognition Image Dataset, CC BY-SA 4.0),
-    via the Hugging Face copy ``cj-mills/hagrid-classification-512p-no-gesture-150k``:
-    one folder per HaGRID gesture (``palm/``, ``fist/``, ``like/`` ...).
-
-CLI:
     python scripts/dog/gesture_eval.py --download 30        # 30 photos per gesture (internet)
     python scripts/dog/gesture_eval.py                      # evaluate data/hagrid/
-    python scripts/dog/gesture_eval.py some/folder --no-rotation
 """
 
 from __future__ import annotations
@@ -31,7 +21,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from hand_gestures import ACTIONS, MIN_SCORE, REPO, WALK_ACTIONS, GestureReader  # noqa: E402
+from hand_gestures import (ACTIONS, MIN_SCORE, REPO, WALK_ACTIONS, GestureReader,  # noqa: E402
+                           accepted)
 
 DATA = REPO / "data" / "hagrid"
 DATASET = "cj-mills/hagrid-classification-512p-no-gesture-150k"
@@ -71,14 +62,14 @@ def download(out: Path, per: int, say=print) -> None:
                     say(f"{name}: gave up ({exc})")
 
 
-def action_for(gesture: str, score: float) -> str:
+def action_for(reading) -> str:
     """The dog action a single reading would ask for (``--walk`` included)."""
 
-    action = dict(ACTIONS, **WALK_ACTIONS).get(gesture)
-    return action.name if action and score >= action.min_score else "-"
+    action = accepted({**ACTIONS, **WALK_ACTIONS}, reading)
+    return action.name if action else "-"
 
 
-def evaluate(folder: Path, reader: GestureReader, say=print) -> dict:
+def evaluate(folder: Path, reader: GestureReader) -> dict:
     """Per-gesture counts: photos, hands found, read correctly, actions triggered."""
 
     import cv2
@@ -99,7 +90,7 @@ def evaluate(folder: Path, reader: GestureReader, say=print) -> dict:
             found += 1
             got = reading.gesture if reading.score >= MIN_SCORE else "None"
             right += got == want if want else got not in EXPECT.values()
-            actions[action_for(reading.gesture, reading.score)] += 1
+            actions[action_for(reading)] += 1
         report[sub.name] = {"photos": len(photos), "found": found, "right": right,
                             "want": want or "(nothing)", "actions": dict(actions)}
     return report
@@ -124,7 +115,7 @@ def print_report(report: dict, say=print) -> None:
             f"(a walk: {walks}/{total})")
 
 
-def rotation_check(folder: Path, reader: GestureReader, say=print) -> dict:
+def rotation_check(folder: Path, reader: GestureReader, say=print) -> None:
     """Rotate open-palm photos and compare the measured angle change with the rotation."""
 
     import cv2
@@ -147,22 +138,18 @@ def rotation_check(folder: Path, reader: GestureReader, say=print) -> dict:
             delta = (reading.angle - base.angle + 180) % 360 - 180
             errors.append(abs(delta - deg))
             kept += reading.gesture == "Open_Palm" and reading.score >= MIN_SCORE
-            action = action_for(reading.gesture, reading.score)
+            action = action_for(reading)
             if action not in ("-", "lean"):
                 other[action] += 1
     if not errors:
         say("Rotation check: no open-palm photos with a hand found.")
-        return {}
+        return
     errors.sort()
-    result = {"rotated": total, "hand_found": len(errors), "still_open_palm": kept,
-              "other_actions": dict(other),
-              "median_error": errors[len(errors) // 2], "worst_error": errors[-1]}
     say(f"\nRotated open palms ({', '.join(f'{d:+d}°' for d in ROTATIONS)}): hand found "
         f"{len(errors)}/{total}, still read as open palm {kept}/{total}; angle error median "
-        f"{result['median_error']:.1f}°, worst {result['worst_error']:.1f}°")
+        f"{errors[len(errors) // 2]:.1f}°, worst {errors[-1]:.1f}°")
     say("Rotated palms read as another command: "
         + (", ".join(f"{a} {n}" for a, n in other.most_common()) or "none"))
-    return result
 
 
 def main(argv=None) -> int:

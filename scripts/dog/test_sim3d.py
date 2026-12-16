@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import dataclasses
-import math
 import sys
 from pathlib import Path
 
@@ -49,7 +48,6 @@ def test_body_leans_at_a_limited_rate_within_the_limits() -> None:
     assert board.roll == pytest.approx(sim3d.ATT_RATE * 0.1)
     board.advance(2.0)
     assert (board.roll, board.pitch) == (20.0, -10.0)              # XGO Lite limits
-    assert SimXgo(roll_right_sign=-1, pitch_up_sign=-1).lean_right == 0.0
 
 
 def test_walking_and_turning_use_the_measured_speeds() -> None:
@@ -83,21 +81,10 @@ def test_link_uses_the_pis_parser_and_watchdog() -> None:
     assert link.board.roll == 0.0
 
 
-def test_camera_view_turns_the_picture_against_the_lean() -> None:
-    cv2 = pytest.importorskip("cv2")
-    np = pytest.importorskip("numpy")
-    frame = np.zeros((200, 200, 3), np.uint8)
-    cv2.line(frame, (100, 20), (100, 180), (255, 255, 255), 3)    # a vertical bar
+def test_the_camera_sees_the_hand_less_the_lean() -> None:
     board = SimXgo()
     board.attitude(["r"], [10])
     board.advance(1.0)
-    seen = cv2.cvtColor(sim3d.camera_view(frame, board), cv2.COLOR_BGR2GRAY)
-    vx, vy, _, _ = cv2.fitLine(cv2.findNonZero((seen > 128).astype(np.uint8)),
-                               cv2.DIST_L2, 0, 0.01, 0.01).ravel()
-    if vy > 0:
-        vx, vy = -vx, -vy                                         # point it up the picture
-    angle = math.degrees(math.atan2(vx, -vy))                     # + = clockwise on screen
-    assert angle == pytest.approx(-10.0, abs=1.0)
     assert sim3d.seen_angle(0.0, board) == pytest.approx(-10.0)
 
 

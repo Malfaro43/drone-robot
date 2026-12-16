@@ -1,58 +1,21 @@
 """
-The dog reacts to your hand: show its camera a gesture and it moves.
+The dog reacts to your hand: show its camera a gesture and it leans, in place.
 
-Purpose:
-    Reads the dog's camera (its MJPEG stream), finds one hand with MediaPipe's
-    gesture model and turns what it sees into a dog command:
+Open palm leans side to side with your hand, thumb up/down raises/lowers the nose, a fist
+stops and levels it (``ACTIONS``). The real dog never walks or turns: ``InPlaceDog`` drops
+any such command and ``--walk`` only works with ``--sim`` or ``--dry-run``. Ctrl+C, the
+console's Stop and the page's Stop all stop and level the dog; the Pi does the same after
+1 s without commands. See README.md for the details and the numbers.
 
-        open palm      lean side to side with your hand's angle (feet planted)
-        thumb up       nose up
-        thumb down     nose down
-        fist           stop and stand level
-        no hand        stand level (after 0.7 s)
-      only with --walk, and only with --sim or --dry-run (the real dog leans in place):
-        pointing up    walk forward slowly
-        victory        walk backward slowly
-
-    The table is ``ACTIONS`` / ``WALK_ACTIONS`` below. A gesture has to be seen for
-    0.3 s before the dog acts on it (the fist acts at once), so a passing hand shape
-    doesn't jerk the dog around. Walking needs 0.6 s and a surer reading (0.8).
-
-Safety:
-    - The real dog only leans in place: every command is a body lean (xgolib
-      ``attitude``, feet planted) clamped to ±20° roll, ±10° pitch. ``--walk`` is
-      refused for it, and ``InPlaceDog`` refuses any walking or turning speed before
-      it reaches the Pi, so it never moves forward, back or sideways.
-    - ``--walk`` (simulated dog or dry run only) walks while you keep showing the walk
-      gesture (a gap of 0.4 s stops it), slowly. A fist stops it at once.
-    - The page's Stop button ends the script, which stops and levels the dog.
-    - Ctrl+C stops and levels the dog. If this laptop stops sending, the Pi does the
-      same after 1 s.
-    - ``--dry-run`` prints the commands instead of sending them, so you can try it
-      with ``--source webcam`` without the dog.
-
-Leaning and the camera:
-    The camera is in the dog's body, so when the dog leans the picture tilts the other
-    way and your hand looks less tilted than it is. The script adds the dog's lean back,
-    but only reads a new hand angle once the body has been still for ``CAMERA_SETTLE_S``
-    (by a model of how fast it leans), so a late camera picture can't make it wobble
-    (stable in ``sim3d`` with the picture up to 0.4 s late). If the lean runs away to
-    one side and stays there, the dog's roll sign is the other way round: ``--flip-roll``.
-
-Needs: ``mediapipe`` (requirements.txt) and the model file ``models/gesture_recognizer.task``
-(downloaded on first use; fetch it before joining the router, which has no internet).
-
-CLI:
-    python scripts/dog/hand_gestures.py                       # the dog's camera, router layout
-    python scripts/dog/hand_gestures.py --walk                # also walk on gestures
-    python scripts/dog/hand_gestures.py --dry-run --source webcam --show   # no dog
+    python scripts/dog/hand_gestures.py                        # the dog, router layout
+    python scripts/dog/hand_gestures.py --sim --walk           # this Mac's camera, 3D dog only
     python scripts/dog/hand_gestures.py --dry-run --source clip.mp4
-    python scripts/dog/hand_gestures.py --sim --show      # simulated dog in 3D (sim3d.py)
 """
 
 from __future__ import annotations
 
 import argparse
+import contextlib
 import math
 import signal
 import sys
@@ -63,21 +26,19 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Optional
 
-if str(Path(__file__).resolve().parents[2]) not in sys.path:
-    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))  # repo root
-if str(Path(__file__).resolve().parent) not in sys.path:
-    sys.path.insert(0, str(Path(__file__).resolve().parent))
+REPO = Path(__file__).resolve().parents[2]
+for _p in (REPO, Path(__file__).resolve().parent):
+    if str(_p) not in sys.path:
+        sys.path.insert(0, str(_p))
 
-from mirror_tilt import TiltMirror  # noqa: E402
+from mirror_tilt import RATE_HZ, SMOOTHING, TiltMirror  # noqa: E402
 from tello_xgo_bridge import network  # noqa: E402
 from tello_xgo_bridge.xgo_link import PITCH_MAX, XgoLink  # noqa: E402
 
-REPO = Path(__file__).resolve().parents[2]
 MODEL = REPO / "models" / "gesture_recognizer.task"
 MODEL_URL = ("https://storage.googleapis.com/mediapipe-models/gesture_recognizer/"
              "gesture_recognizer/float16/latest/gesture_recognizer.task")
 
-RATE_HZ = 10.0          # dog commands per second (the Pi's watchdog needs > 1 per second)
 MIN_SCORE = 0.6         # gesture confidence below this counts as "no gesture"
 HOLD_S = 0.3            # a new gesture must be seen this long before the dog acts on it
 # Walking is stricter. On HaGRID photos (gesture_eval.py) a finger on the lips ("mute")
@@ -87,7 +48,7 @@ WALK_HOLD_S = 0.6
 LOST_S = 0.7            # no hand this long: stand level
 WALK_GAP_S = 0.4        # walking stops if its gesture isn't seen for this long
 LEAN_GAIN = 1.0         # dog degrees of roll per degree of hand angle (20° hand: 20°, the limit)
-NOSE_DEG = 10.0         # thumb up/down pitch: the dog's full ±10°
+NOSE_DEG = PITCH_MAX    # thumb up/down pitch: the dog's full ±10°
 # MediaPipe's "Open_Palm" fades as a palm tilts (61% of palms at 20°, 3% at 60°, HaGRID),
 # but its landmarks don't: four straight fingers count as a palm at any tilt (100% there;
 # also "four" and about half of relaxed open hands, which is fine for a lean). A finger is
@@ -98,7 +59,6 @@ FINGERS = ((6, 8), (10, 12), (14, 16), (18, 20))   # (middle joint, tip): index 
 WALK_SPEED = 8.0        # xgolib walk speed (chase.py uses 8; the limit is 25)
 CAMERA_SETTLE_S = 0.45  # real dog: read the hand angle again only after the body is this still
 BODY_RATE = 60.0        # deg/s the body is assumed to lean at, for that (a guess, like sim3d's)
-SMOOTHING = 0.5         # 0 = frozen, 1 = no smoothing
 DETECT_WIDTH = 640      # frames are shrunk to this width before recognition
 # Unverified on hardware: which sign of xgolib roll/pitch is "lean right"/"nose up".
 ROLL_SIGN = 1.0
@@ -142,8 +102,6 @@ class HandReading:
     gesture: str
     score: float
     angle: float
-    x: float = 0.5          # hand centre, 0..1 across the frame
-    y: float = 0.5
 
 
 @dataclass(frozen=True)
@@ -196,7 +154,7 @@ class GestureReader:
             vision.GestureRecognizerOptions(base_options=BaseOptions(model_asset_path=str(model)),
                                             running_mode=mode, num_hands=1))
         self._last_ms = -1
-        self.landmarks = None   # of the last hand found, for --show
+        self.landmarks = None   # of the last hand found, for the page
 
     def read(self, frame, now: float = 0.0) -> Optional[HandReading]:
         import cv2
@@ -225,31 +183,41 @@ class GestureReader:
         if (gesture != "Open_Palm" or score < PALM_SCORE) and abs(angle) <= 90 \
                 and straight_fingers(marks, w / h) == 4:
             gesture, score = "Open_Palm", PALM_SCORE      # a tilted palm the model lost
-        return HandReading(gesture=gesture, score=score, angle=angle,
-                           x=sum(m.x for m in marks) / len(marks),
-                           y=sum(m.y for m in marks) / len(marks))
+        return HandReading(gesture=gesture, score=score, angle=angle)
 
     def close(self) -> None:
         self._recognizer.close()
 
 
-def ensure_model(path: Path = MODEL, url: str = MODEL_URL) -> Path:
+def ensure_model(path: Path = MODEL) -> None:
     """Download the model file if it's missing (needs internet)."""
 
     if path.exists():
-        return path
+        return
     path.parent.mkdir(parents=True, exist_ok=True)
     print(f"Downloading {path.name} (8 MB) ...", flush=True)
     try:
         tmp = path.with_suffix(".part")
-        with urllib.request.urlopen(url, timeout=60) as resp:
+        with urllib.request.urlopen(MODEL_URL, timeout=60) as resp:
             tmp.write_bytes(resp.read())
         tmp.rename(path)
     except OSError as exc:
         raise SystemExit(f"Couldn't download the gesture model ({exc}). The travel router has "
                          f"no internet: join a normal Wi-Fi once and run this again, or put "
-                         f"the file at {path} ({url}).")
-    return path
+                         f"the file at {path} ({MODEL_URL}).")
+
+
+def accepted(actions: dict, reading: HandReading) -> Optional[Action]:
+    """The action a reading asks for, or None if it's unknown or not sure enough."""
+
+    action = actions.get(reading.gesture)
+    return action if action is not None and reading.score >= action.min_score else None
+
+
+def approach(value: float, target: float, step: float) -> float:
+    """``value`` moved toward ``target`` by at most ``step``."""
+
+    return target if abs(target - value) <= step else value + math.copysign(step, target - value)
 
 
 class GestureController:
@@ -266,7 +234,6 @@ class GestureController:
         self._candidate: Optional[str] = None
         self._since = 0.0
         self._hand_seen = self._action_seen = -math.inf
-        self._lean = 0.0                                  # last lean target, "lean right" degrees
         self._hand: Optional[float] = None                # hand angle, corrected for the camera
         self._body = 0.0                                  # modelled body lean, "lean right"
         self._still_since = 0.0
@@ -278,11 +245,8 @@ class GestureController:
         if reading is not None:
             self._hand_seen = now
             gesture = reading.gesture
-            action = self.actions.get(gesture)
-            if action is None or reading.score < action.min_score:
-                # No, unknown or unsure gesture: keep doing the same.
-                gesture, action = "None", None
-            if action is None:
+            action = accepted(self.actions, reading)
+            if action is None:                            # unknown or unsure: keep going
                 self._candidate = None
             elif action == self.action:
                 self._action_seen = now
@@ -321,9 +285,7 @@ class GestureController:
         self._last_t = now
         if abs(lean - self._body) > 0.3:
             self._still_since = now
-        step = BODY_RATE * dt
-        self._body = lean if abs(lean - self._body) <= step else \
-            self._body + math.copysign(step, lean - self._body)
+        self._body = approach(self._body, lean, BODY_RATE * dt)
 
     def _command(self, reading: Optional[HandReading], now: float) -> Command:
         a = self.action
@@ -341,10 +303,10 @@ class GestureController:
                     # The picture is tilted by the dog's own lean: add it back, once the
                     # picture has had time to show where the body is.
                     self._hand = reading.angle + self._body
-            self._lean = self.gain * self._hand if self._hand is not None else 0.0
+            lean = self.gain * self._hand if self._hand is not None else 0.0
         else:
-            self._lean, self._hand = 0.0, None
-        roll, pitch = self.mirror.step(self.roll_sign * self._lean, PITCH_UP_SIGN * a.pitch)
+            lean, self._hand = 0.0, None
+        roll, pitch = self.mirror.step(self.roll_sign * lean, PITCH_UP_SIGN * a.pitch)
         self._model_body(self.roll_sign * roll, now)
         return Command("tilt", a.name, roll=roll, pitch=pitch)
 
@@ -383,14 +345,6 @@ class InPlaceDog:
 
     def __init__(self, dog) -> None:
         self.dog = dog
-        self.refused = 0
-
-    @property
-    def base_url(self) -> str:
-        return getattr(self.dog, "base_url", "")
-
-    def read(self) -> dict:
-        return self.dog.read()
 
     def tilt(self, roll: float = 0.0, pitch: float = 0.0) -> dict:
         return self.dog.tilt(roll, pitch)
@@ -400,7 +354,6 @@ class InPlaceDog:
 
     def write(self, walk: float = 0.0, yaw: float = 0.0) -> dict:
         if walk or yaw:
-            self.refused += 1
             return {"ok": False, "error": "Refused: this script only leans the dog in place."}
         return self.dog.stop()
 
@@ -428,17 +381,73 @@ class PrintDog:
         return self._show("stop")
 
 
+class TeeDog:
+    """Each command to the dog also goes to a simulated one, to show what it should be doing."""
+
+    def __init__(self, dog, sim) -> None:
+        self.dog, self.sim = dog, sim
+
+    def tilt(self, roll: float = 0.0, pitch: float = 0.0) -> dict:
+        self.sim.tilt(roll, pitch)
+        return self.dog.tilt(roll, pitch)
+
+    def write(self, walk: float = 0.0, yaw: float = 0.0) -> dict:
+        self.sim.write(walk, yaw)
+        return self.dog.write(walk, yaw)
+
+    def stop(self) -> dict:
+        self.sim.stop()
+        return self.dog.stop()
+
+
 # ---- frame sources ------------------------------------------------------------------------
+class Mailbox:
+    """The newest JPEG of a stream; readers wait for a newer one. Counts its viewers."""
+
+    def __init__(self) -> None:
+        self._cond = threading.Condition()
+        self._jpeg: Optional[bytes] = None
+        self._seq = 0
+        self.viewers = 0
+
+    def put(self, jpeg: bytes) -> None:
+        with self._cond:
+            self._jpeg, self._seq = jpeg, self._seq + 1
+            self._cond.notify_all()
+
+    def wait(self, seq: int, timeout: float = 1.0):
+        """``(seq, jpeg)`` once newer than ``seq``, or as it is after ``timeout``."""
+
+        with self._cond:
+            if self._seq == seq:
+                self._cond.wait(timeout)
+            return self._seq, self._jpeg
+
+    def wake(self) -> None:
+        with self._cond:
+            self._cond.notify_all()
+
+    @contextlib.contextmanager
+    def watching(self):
+        with self._cond:
+            self.viewers += 1
+        try:
+            yield
+        finally:
+            with self._cond:
+                self.viewers -= 1
+
+
 class MjpegFrames:
     """The newest frame of an MJPEG stream (the dog's ``/stream``), read in a thread."""
+
+    label = "The dog's camera"
 
     def __init__(self, url: str, timeout_s: float = 5.0) -> None:
         self.url = url
         self.timeout_s = timeout_s
         self.error: Optional[str] = None
-        self._cond = threading.Condition()
-        self._jpeg: Optional[bytes] = None
-        self._seq = 0
+        self._box = Mailbox()
         self._taken = 0
         self._stop = threading.Event()
         self._thread = threading.Thread(target=self._loop, name="mjpeg", daemon=True)
@@ -453,9 +462,7 @@ class MjpegFrames:
                 with urllib.request.urlopen(self.url, timeout=self.timeout_s) as resp:
                     self.error = None
                     for jpeg in iter_mjpeg(resp):
-                        with self._cond:
-                            self._jpeg, self._seq = jpeg, self._seq + 1
-                            self._cond.notify_all()
+                        self._box.put(jpeg)
                         if self._stop.is_set():
                             return
             except OSError as exc:
@@ -468,18 +475,15 @@ class MjpegFrames:
         import cv2
         import numpy as np
 
-        with self._cond:
-            if self._seq == self._taken:
-                self._cond.wait(timeout)
-            if self._seq == self._taken or self._jpeg is None:
-                return None
-            self._taken, jpeg = self._seq, self._jpeg
+        seq, jpeg = self._box.wait(self._taken, timeout)
+        if seq == self._taken or jpeg is None:
+            return None
+        self._taken = seq
         return cv2.imdecode(np.frombuffer(jpeg, np.uint8), cv2.IMREAD_COLOR)
 
     def close(self) -> None:
         self._stop.set()
-        with self._cond:
-            self._cond.notify_all()
+        self._box.wake()
 
 
 def iter_mjpeg(stream):
@@ -516,6 +520,7 @@ class CaptureFrames:
                     "for the robot console) under System Settings > Privacy & Security > Camera.")
             raise SystemExit(f"Couldn't open {source!r}.")
         self.error = None
+        self.label = "This Mac's camera" if isinstance(source, int) else "A video"
         # A file plays at its own frame rate, so hold times work as they would live.
         fps = self._cap.get(cv2.CAP_PROP_FPS) if not isinstance(source, int) else 0
         self._period = 1.0 / fps if fps and fps > 0 else 0.0
@@ -537,13 +542,15 @@ class CaptureFrames:
 
 # ---- main loop ----------------------------------------------------------------------------
 def run(frames, reader, controller: GestureController, out: DogOutput, stop_after=None,
-        clock=time.monotonic, say=print, show=None) -> None:
-    """Read frames and drive the dog until Ctrl+C, the end of a video, or ``stop_after``."""
+        clock=time.monotonic, say=print, show=None, stop: Optional[threading.Event] = None) -> None:
+    """Read frames and drive the dog until Ctrl+C, the end of a video, ``stop`` (the page's
+    Stop button) or ``stop_after``. Stops and levels the dog however it ends."""
 
     start = clock()
     sent_at, action, last_error, last_problem = -math.inf, None, None, ""
     try:
-        while stop_after is None or clock() - start < stop_after:
+        while (stop_after is None or clock() - start < stop_after) and \
+                not (stop is not None and stop.is_set()):
             try:
                 frame = frames.next(timeout=0.2)
             except EOFError:
@@ -575,92 +582,21 @@ def run(frames, reader, controller: GestureController, out: DogOutput, stop_afte
         say("Dog stopped and levelled.")
 
 
-def annotate(frame, reader: GestureReader, reading: Optional[HandReading], cmd: Command):
-    """Draw the hand's landmarks and the current action on ``frame``."""
-
-    import cv2
-
-    h, w = frame.shape[:2]
-    if reader.landmarks is not None:
-        for m in reader.landmarks:
-            cv2.circle(frame, (int(m.x * w), int(m.y * h)), 4, (0, 255, 0), -1)
-    text = cmd.action if cmd.kind == "walk" else \
-        f"{cmd.action}  roll {cmd.roll:+.0f}  pitch {cmd.pitch:+.0f}"
-    if reading is not None:
-        text += f"   [{reading.gesture} {reading.score:.2f}, hand {reading.angle:+.0f}]"
-    cv2.putText(frame, text, (12, 32), cv2.FONT_HERSHEY_SIMPLEX, 0.8, (0, 255, 255), 2)
-    return frame
-
-
-class Window:
-    """What ``run`` shows: the camera with the hand (``--show``) and/or the simulated dog
-    in 3D (``--sim``), side by side, optionally recorded. Esc or q stops."""
-
-    def __init__(self, reader: GestureReader, camera: bool = True, sim=None,
-                 record: Optional[Path] = None, fps: float = 20.0) -> None:
-        self.reader, self.camera, self.sim = reader, camera, sim
-        self.view = None
-        if sim is not None:
-            from sim3d import DogView
-
-            self.view = DogView()
-        self.record, self.fps, self._writer = record, fps, None
-
-    def __call__(self, frame, reading, cmd) -> None:
-        import cv2
-        import numpy as np
-
-        parts = []
-        if self.camera:
-            parts.append(annotate(frame, self.reader, reading, cmd))
-        if self.sim is not None:
-            self.sim.sync()
-            parts.append(self.view.render(self.sim.board, f"you: {cmd.action}"))
-        if len(parts) == 2:
-            h = parts[1].shape[0]
-            cam = parts[0]
-            parts[0] = cv2.resize(cam, (round(cam.shape[1] * h / cam.shape[0]), h))
-        img = np.hstack(parts) if len(parts) > 1 else parts[0]
-        if self.record is not None:
-            if self._writer is None:
-                self._writer = cv2.VideoWriter(str(self.record), cv2.VideoWriter_fourcc(*"mp4v"),
-                                               self.fps, (img.shape[1], img.shape[0]))
-            self._writer.write(img)
-        cv2.imshow("dog (simulated)" if self.sim is not None else "hand gestures", img)
-        if cv2.waitKey(1) & 0xFF in (27, ord("q")):
-            raise KeyboardInterrupt
-
-    def close(self) -> None:
-        import cv2
-
-        if self._writer is not None:
-            self._writer.release()
-        cv2.destroyAllWindows()
-
-
 def _stop_like_ctrl_c(*_args) -> None:
     raise KeyboardInterrupt
 
 
 def main(argv=None) -> int:
-    p = argparse.ArgumentParser(description="The dog reacts to hand gestures it sees.")
-    p.add_argument("--walk", action="store_true",
-                   help="also walk: pointing up = forward, victory = back (slow)")
-    p.add_argument("--gain", type=float, default=LEAN_GAIN,
-                   help=f"dog lean per degree of hand angle (default {LEAN_GAIN})")
+    p = argparse.ArgumentParser(description="The dog leans in place to hand gestures it sees.")
+    p.add_argument("--walk", action="store_true", help="also walk (--sim or --dry-run only): "
+                   "pointing up = forward, victory = back")
     p.add_argument("--flip-roll", action="store_true", help="dog leans the other way")
     p.add_argument("--source", default="dog",
                    help="dog (default), webcam, a webcam number, or a video file")
     p.add_argument("--dry-run", action="store_true", help="print commands, don't send them")
-    p.add_argument("--show", action="store_true",
-                   help="also an OpenCV window with the camera (and the 3D dog with --sim)")
-    p.add_argument("--sim", action="store_true",
-                   help="drive a simulated dog in 3D instead (this Mac's camera unless "
-                        "--source says otherwise)")
-    p.add_argument("--record", type=Path, metavar="FILE.mp4",
-                   help="save what the OpenCV window shows (implies --show)")
-    p.add_argument("--no-ui", action="store_true",
-                   help="no page (by default a page shows your hand and the dog in 3D)")
+    p.add_argument("--sim", action="store_true", help="drive the 3D dog only (this Mac's "
+                   "camera unless --source says otherwise)")
+    p.add_argument("--no-ui", action="store_true", help="no page")
     p.add_argument("--port", type=int, default=8790, help="the page's port (default 8790)")
     p.add_argument("--no-browser", action="store_true", help="don't open the page")
     network.add_args(p)
@@ -671,53 +607,43 @@ def main(argv=None) -> int:
         # console's second stop step (terminate) both stop and level the dog.
         signal.signal(signal.SIGINT, signal.default_int_handler)
         signal.signal(signal.SIGTERM, _stop_like_ctrl_c)
-    if args.sim and args.source == "dog":
-        args.source = "webcam"           # a simulated dog has no camera of its own
-
-    real = None
     if args.walk and not (args.sim or args.dry_run):
         print("--walk only works with --sim or --dry-run: the real dog only leans in place.")
         return 2
-    sim = None
-    if args.sim:
-        from sim3d import SimLink
+    if args.sim and args.source == "dog":
+        args.source = "webcam"           # a simulated dog has no camera of its own
 
-        dog = sim = SimLink()
+    from sim3d import SimLink
+
+    view = SimLink()                     # the 3D dog: what the dog does (or should be doing)
+    if args.sim:
+        mode, dog = "sim", view
     elif args.dry_run:
-        dog = PrintDog()
+        mode, dog = "dry-run", TeeDog(PrintDog(), view)
     else:
-        dog = real = InPlaceDog(XgoLink(net.pi_url, timeout_s=1.0))
-        stats = dog.read()
+        link = XgoLink(net.pi_url, timeout_s=1.0)
+        stats = link.read()
         if not stats.get("ok"):
             print(f"The dog's server isn't answering at {net.pi_url}. Start the dog first "
                   f"({stats.get('error', 'no reply')}).")
             return 1
+        mode, dog = "dog", InPlaceDog(TeeDog(link, view))   # 3D dog shows only what got through
     if args.source == "dog":
         frames = MjpegFrames(f"{net.pi_url.rstrip('/')}/stream").start()
     else:
-        src = 0 if args.source == "webcam" else args.source
-        frames = CaptureFrames(int(src) if str(src).isdigit() else src)
+        src = "0" if args.source == "webcam" else args.source
+        frames = CaptureFrames(int(src) if src.isdigit() else src)
     reader = GestureReader()
-    # Only the real dog's camera leans with its body; a Mac's camera or a video doesn't.
-    leans = args.source == "dog" and not args.dry_run
-    controller = GestureController(walk=args.walk, gain=args.gain, flip_roll=args.flip_roll,
-                                   camera_leans=leans)
-    shows, say, ui = [], print, None
+    # Only the real dog's camera leans with its body.
+    controller = GestureController(walk=args.walk, flip_roll=args.flip_roll,
+                                   camera_leans=mode == "dog" and isinstance(frames, MjpegFrames))
+    say, ui = print, None
     if not args.no_ui:
-        from gesture_ui import GestureUI, TeeDog
-        from sim3d import SimLink
+        from gesture_ui import GestureUI
 
-        if sim is None:              # show what the real dog (or a dry run) should be doing
-            shadow = SimLink()
-            dog = TeeDog(dog, shadow)
-        mode = "sim" if args.sim else "dry-run" if args.dry_run else "dog"
-        ui = GestureUI(reader, controller, sim or shadow, mode, flip_roll=args.flip_roll,
-                       port=args.port, real=real,
-                       camera="The dog's camera" if args.source == "dog" else
-                       "This Mac's camera" if args.source == "webcam" or args.source.isdigit()
-                       else "A video")
+        ui = GestureUI(reader, controller, view, mode, flip_roll=args.flip_roll, port=args.port,
+                       real=link if mode == "dog" else None, camera=frames.label)
         url = ui.start()
-        shows.append(ui)
 
         def say(text: str) -> None:
             print(text, flush=True)
@@ -728,28 +654,18 @@ def main(argv=None) -> int:
             import webbrowser
 
             webbrowser.open(url)
-    window = None
-    if args.show or args.record:
-        window = Window(reader, camera=True, sim=sim, record=args.record)
-        shows.append(window)
     moves = "palm = lean, thumb up/down = nose up/down, fist = stop"
     if args.walk:
         moves += ", pointing up = walk forward, victory = walk back"
     say(f"Show the camera your hand: {moves}. Ctrl+C to stop.")
-
-    def show(frame, reading, cmd) -> None:
-        for each in shows:
-            each(frame, reading, cmd)
-
     try:
-        run(frames, reader, controller, DogOutput(dog), say=say, show=show if shows else None)
+        run(frames, reader, controller, DogOutput(dog), say=say, show=ui,
+            stop=ui.stop_requested if ui else None)
     except KeyboardInterrupt:
         pass
     finally:
         frames.close()
         reader.close()
-        if window is not None:
-            window.close()
         if ui is not None:
             ui.close()
     return 0

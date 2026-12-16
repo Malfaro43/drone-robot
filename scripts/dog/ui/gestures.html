@@ -55,9 +55,6 @@ button { font: inherit; cursor: pointer; border-radius: 7px; padding: 0.4em 1.1e
                  border: 1px solid rgba(0, 0, 0, 0.18); box-shadow: 0 1px 6px rgba(0, 0, 0, 0.12); background: #e4e9e4; }
 .insets img { width: 100%; height: 100%; object-fit: cover; display: block; }
 .insets figcaption { position: absolute; left: 6px; top: 4px; font-size: 0.8rem; font-weight: 600; color: #46505a; }
-.badge { position: absolute; left: 10px; top: 10px; font-weight: 600; font-size: 0.9rem;
-         padding: 4px 11px; border-radius: 999px; background: rgba(17, 24, 31, 0.72); color: #fff; }
-.badge.lost { background: rgba(17, 24, 31, 0.45); color: #c9d2db; font-weight: 500; }
 .blank { position: absolute; inset: 0; display: grid; place-items: center; color: #8d99a5; font-size: 0.9rem; }
 
 /* readouts under each screen */
@@ -75,6 +72,12 @@ button { font: inherit; cursor: pointer; border-radius: 7px; padding: 0.4em 1.1e
 /* The fill grows from the centre: scaleX(+1) to the right end, scaleX(-1) to the left. */
 .gauge > i { position: absolute; top: 0; bottom: 0; left: 50%; width: 50%; background: var(--accent);
              transform-origin: left; transform: scaleX(0); transition: transform 0.12s linear; }
+.dial { display: grid; gap: 3px; }
+.ends { display: flex; justify-content: space-between; font-size: 0.8rem; color: var(--muted); line-height: 1; }
+.hint { position: absolute; left: 0; right: 0; bottom: 0; padding: 10px 14px; text-align: center;
+        background: rgba(17, 24, 31, 0.6); color: #fff; font-size: 0.9rem; }
+kbd { font-family: var(--mono); font-size: 0.8rem; padding: 0 5px; border-radius: 4px;
+      border: 1px solid rgba(255, 255, 255, 0.5); margin-left: 6px; }
 .hold { grid-column: 1 / -1; display: grid; grid-template-columns: auto 1fr; gap: 10px; align-items: center; font-size: 0.9rem; color: var(--muted); }
 .walking { color: var(--go); font-weight: 600; }
 .reports { grid-column: 1 / -1; font-size: 0.9rem; color: var(--muted); }
@@ -86,7 +89,8 @@ button { font: inherit; cursor: pointer; border-radius: 7px; padding: 0.4em 1.1e
 table { width: 100%; border-collapse: collapse; font-size: 0.9rem; }
 td { padding: 6px 8px; border-top: 1px solid var(--line); }
 tr:first-child td { border-top: 0; }
-td:first-child { font-weight: 600; width: 34%; }
+td:first-child { font-weight: 600; width: 40%; }
+td .icon { display: inline-block; width: 1.6em; font-size: 1.15rem; text-align: center; margin-right: 6px; }
 td.extra { color: var(--muted); font-size: 0.8rem; text-align: right; }
 tr.off td { color: var(--muted); }
 tr.off td:first-child { font-weight: 500; }
@@ -98,9 +102,11 @@ tr.seen td:first-child::after { content: " · seen"; color: var(--accent); font-
 .empty { color: var(--muted); font-size: 0.9rem; }
 
 .stopped .screen > img, .stopped .insets { opacity: 0.35; }
+.stopped .blank, .stopped .hint { display: none; }
 .banner { display: none; padding: 10px 14px; border-radius: var(--r); background: var(--panel);
           border: 1px solid var(--line); font-weight: 500; }
 .stopped .banner { display: block; }
+.lost .banner { border-color: var(--caution); }
 
 @media (max-width: 900px) {
   .stage, .lower { grid-template-columns: 1fr; }
@@ -114,9 +120,9 @@ tr.seen td:first-child::after { content: " · seen"; color: var(--accent); font-
   <h1>Hand gestures</h1>
   <span class="mode" id="mode">Simulated dog</span>
   <div class="status"><span class="dot"></span><span id="status">Starting…</span></div>
-  <button class="stop" id="stop" type="button">Stop</button>
+  <button class="stop" id="stop" type="button" title="Stops the script; the dog stands level">Stop<kbd>Esc</kbd></button>
 </header>
-<p class="banner" role="status">Stopped. The dog was stopped and levelled.</p>
+<p class="banner" role="status" id="banner">Stopped. The dog was stopped and levelled.</p>
 
 <main class="stage">
   <section class="panel" aria-labelledby="hand-h">
@@ -124,12 +130,12 @@ tr.seen td:first-child::after { content: " · seen"; color: var(--accent); font-
     <div class="screen">
       <div class="blank">Waiting for the camera…</div>
       <img src="/camera.mjpg" alt="Camera picture with the tracked hand">
-      <span class="badge lost" id="badge">No hand</span>
+      <p class="hint" id="hint">Hold your hand up to the camera, palm facing it</p>
     </div>
     <div class="readout">
       <div class="big" id="gesture">No hand</div>
-      <span class="label">Sure</span><div class="bar" id="score-bar"><i></i></div><span class="value" id="score">–</span>
-      <span class="label">Angle</span><div class="gauge" id="angle-g"><i></i></div><span class="value" id="angle">–</span>
+      <span class="label">Confidence</span><div class="bar" id="score-bar"><i></i></div><span class="value" id="score">–</span>
+      <span class="label">Hand tilt</span><div class="dial"><div class="gauge" id="angle-g"><i></i></div><div class="ends"><span>left</span><span>right</span></div></div><span class="value" id="angle">–</span>
     </div>
   </section>
 
@@ -145,16 +151,16 @@ tr.seen td:first-child::after { content: " · seen"; color: var(--accent); font-
     <div class="readout">
       <div class="big" id="action">Standing level</div>
       <div class="hold" id="hold" hidden><span id="hold-name"></span><div class="bar"><i id="hold-bar"></i></div></div>
-      <span class="label">Lean</span><div class="gauge" id="lean-g"><i></i></div><span class="value" id="lean">–</span>
-      <span class="label">Nose</span><div class="gauge" id="nose-g"><i></i></div><span class="value" id="nose">–</span>
+      <span class="label">Lean</span><div class="dial"><div class="gauge" id="lean-g"><i></i></div><div class="ends"><span>left</span><span>right</span></div></div><span class="value" id="lean">–</span>
+      <span class="label">Nose</span><div class="dial"><div class="gauge" id="nose-g"><i></i></div><div class="ends"><span>down</span><span>up</span></div></div><span class="value" id="nose">–</span>
       <p class="reports" id="reports" hidden></p>
     </div>
   </section>
 </main>
 
 <section class="lower">
-  <div class="panel"><h2>Gestures</h2><table id="table" aria-label="Gestures and what the dog does"></table></div>
-  <div class="panel"><h2>Messages</h2><ol id="events"></ol></div>
+  <div class="panel"><h2>What to show</h2><table id="table" aria-label="Gestures and what the dog does"></table></div>
+  <div class="panel"><h2>What happened</h2><ol id="events"></ol></div>
 </section>
 
 <script>
@@ -162,13 +168,17 @@ tr.seen td:first-child::after { content: " · seen"; color: var(--accent); font-
 const $ = (id) => document.getElementById(id);
 const ACTIONS = {
   "level": "Standing level", "lean": "Leaning with your hand", "nose up": "Nose up",
-  "nose down": "Nose down", "stop": "Stopped", "walk forward": "Walking forward",
+  "nose down": "Nose down", "stop": "Held still by your fist", "walk forward": "Walking forward",
   "walk back": "Walking back",
 };
 const DOES = {
-  "lean": "Leans with your hand", "nose up": "Nose up", "nose down": "Nose down",
+  "lean": "Leans as far as you tilt it", "nose up": "Nose up", "nose down": "Nose down",
   "stop": "Stops and stands level", "walk forward": "Walks forward slowly",
   "walk back": "Walks back slowly",
+};
+const ICONS = {
+  Open_Palm: "✋", Thumb_Up: "👍", Thumb_Down: "👎", Closed_Fist: "✊",
+  Pointing_Up: "☝️", Victory: "✌️",
 };
 const MODES = {
   sim: ["Simulated dog", "Doing what your gestures say"],
@@ -195,13 +205,17 @@ function drawTable(s) {
       tr.dataset.gesture = g.gesture;
       tr.dataset.action = g.action;
       tr.className = g.enabled ? "" : "off";
-      const extra = g.walk ? (g.enabled ? "walking on" : "needs “Let it walk”") : "";
-      for (const [text, cls] of [[g.name, ""], [DOES[g.action] || g.action, ""], [extra, "extra"]]) {
+      const extra = g.walk ? (g.enabled ? "walking on" : "only with --walk") : "";
+      const icon = Object.assign(document.createElement("span"),
+                                 { className: "icon", textContent: ICONS[g.gesture] || "" });
+      icon.setAttribute("aria-hidden", "true");
+      const cells = [[icon, g.name], [DOES[g.action] || g.action], [extra]];
+      cells.forEach((parts, i) => {
         const td = document.createElement("td");
-        td.textContent = text;
-        if (cls) td.className = cls;
+        td.append(...parts);
+        if (i === 2) td.className = "extra";
         tr.append(td);
-      }
+      });
       return tr;
     }));
   }
@@ -237,8 +251,7 @@ function draw(s) {
 
   const h = s.hand;
   $("gesture").textContent = h ? h.name : "No hand";
-  $("badge").textContent = h ? h.name : "No hand";
-  $("badge").classList.toggle("lost", !h);
+  $("hint").hidden = !!h;
   const bar = $("score-bar");
   bar.firstElementChild.style.transform = `scaleX(${h ? h.score : 0})`;
   bar.classList.toggle("low", !!h && h.score < 0.6);
@@ -283,29 +296,43 @@ function draw(s) {
   }
 }
 
-let misses = 0, stopped = false;
+// After 3 missed polls the script has ended (or the link dropped): say so, keep
+// trying every 2 s, and pick up again (with fresh pictures) if it comes back.
+let misses = 0, pressed = false;
 async function poll() {
-  if (stopped) return;
   try {
     const r = await fetch("/state", { cache: "no-store" });
     if (!r.ok) throw new Error(r.status);
+    if (misses >= 3) back();
     misses = 0;
     draw(await r.json());
   } catch (e) {
-    if (++misses >= 3) {
-      stopped = true;
-      document.body.classList.add("stopped");
-      $("status").textContent = "Stopped";
-      $("stop").disabled = true;
-      return;
-    }
+    if (++misses === 3) gone();
   }
-  setTimeout(poll, 120);
+  setTimeout(poll, misses >= 3 ? 2000 : 120);
 }
-$("stop").addEventListener("click", async () => {
+function gone() {
+  document.body.classList.add("stopped");
+  document.body.classList.toggle("lost", !pressed);
+  $("status").textContent = "Stopped";
+  $("banner").textContent = pressed ? "Stopped. The dog was stopped and levelled."
+    : "The script isn't answering. If it ended, the dog was stopped and levelled. Retrying…";
+  $("stop").disabled = true;
+}
+function back() {
+  pressed = false;
+  document.body.classList.remove("stopped", "lost");
+  $("stop").disabled = false;
+  for (const img of document.querySelectorAll(".screen img")) img.src = img.src.split("?")[0] + "?" + Date.now();
+}
+async function stop() {
+  if ($("stop").disabled) return;
+  pressed = true;
   $("stop").disabled = true;
   try { await fetch("/stop", { method: "POST" }); } catch (e) { /* already gone */ }
-});
+}
+$("stop").addEventListener("click", stop);
+document.addEventListener("keydown", (e) => { if (e.key === "Escape") stop(); });
 poll();
 </script>
 </body>

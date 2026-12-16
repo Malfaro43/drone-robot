@@ -1,41 +1,23 @@
 """
-A simulated XGO Lite in 3D: see what the dog would do, without the dog.
+A simulated XGO Lite in 3D, and the scenarios that are the gesture script's 3D test suite.
 
-Purpose:
-    ``SimLink`` stands in for ``XgoLink`` (``read``/``write``/``tilt``/``stop``). Each
-    command goes through the Pi's own code, ``pi_xgo_bridge.remote_command`` (the same
-    parser and 1 s watchdog), into ``SimXgo``, a model of the motion board: the body
-    leans at a limited rate, walking and turning use the speeds measured for
-    ``sim_dog.FakeXgo``, and a stopped dog waits 0.6 s before its legs move (measured).
-    ``DogView`` draws it in 3D with OpenCV (no browser, works offline on the router).
+``SimLink`` stands in for ``XgoLink``: each command goes through the Pi's own parser and
+1 s watchdog (``pi_xgo_bridge.remote_command``) into ``SimXgo``, a model of the motion
+board (lean rate ``ATT_RATE`` is a guess; walk/turn speeds and the 0.6 s start delay are
+measured). ``DogView`` draws it with OpenCV. Each scenario feeds scripted hands through
+the real ``hand_gestures`` controller, with the camera leaning with the body as the real
+one does, and checks where the dog ends up (pytest runs them: ``test_sim3d.py``).
 
-    The scenarios below are the 3D test suite: scripted hands go through the real
-    ``hand_gestures`` controller into the simulated dog, and each scenario checks
-    where the dog ended up. pytest runs them (``test_sim3d.py``); this script runs
-    them in a window or records them to video.
-
-    In the scenarios the simulated camera leans with the body, as the real one does, so
-    the hand-angle correction in ``hand_gestures`` is exercised too. (Live with
-    ``hand_gestures --sim`` the picture comes from the Mac's camera, which doesn't lean.)
-
-Model (approximate, adjustable):
-    - Body 20 x 11 x 6 cm, legs 6 + 6.5 cm, standing 11 cm: rough XGO Lite sizes.
-    - ``ATT_RATE``: how fast the body leans, deg/s. A guess, not measured.
-    - ``roll_right_sign`` / ``pitch_up_sign``: which sign of xgolib roll/pitch is a
-      right lean / nose up on the real dog. Not measured; flip them to see what the
-      wrong guess looks like.
-
-CLI:
     python scripts/dog/sim3d.py                      # every scenario, in a window
     python scripts/dog/sim3d.py lean walk            # some of them
     python scripts/dog/sim3d.py --record out/        # one .mp4 per scenario, no window
-    python scripts/dog/sim3d.py --list
-    python scripts/dog/hand_gestures.py --sim --show # live: your webcam drives the 3D dog
 """
 
 from __future__ import annotations
 
 import argparse
+import collections
+import dataclasses
 import math
 import sys
 import threading
@@ -44,15 +26,16 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, Optional
 
-ROOT = Path(__file__).resolve().parents[2]
-for _p in (ROOT, Path(__file__).resolve().parent):
+for _p in (Path(__file__).resolve().parents[2], Path(__file__).resolve().parent):
     if str(_p) not in sys.path:
         sys.path.insert(0, str(_p))
 
-from hand_gestures import RATE_HZ, Command, DogOutput, GestureController, HandReading  # noqa: E402
+from hand_gestures import (RATE_HZ, Command, DogOutput, GestureController,  # noqa: E402
+                           HandReading, approach)
 from pi_xgo_bridge.remote_command import (PITCH_MAX, ROLL_MAX, WALK_MAX, YAW_MAX,  # noqa: E402
                                           CommandWatchdog, parse_remote_command)
 from sim_dog import FakeXgo  # noqa: E402  (measured walk/turn speeds)
+from tello_xgo_bridge.xgo_link import XgoLink  # noqa: E402
 
 # ---- the dog's shape (cm, approximate XGO Lite) -----------------------------------------
 BODY = (20.0, 11.0, 6.0)        # length, width, height
@@ -61,32 +44,29 @@ HIP_X, HIP_Y = 7.5, 4.5         # hips, from the body's centre
 FOOT_Y = 6.0                    # feet a little wider than the hips
 STAND_Z = 11.0                  # body centre height, standing level
 THIGH, SHIN = 6.0, 6.5
-CAMERA_FOV = 60.0               # degrees across the dog camera's picture (a guess)
 
 ATT_RATE = 60.0                 # deg/s the body leans at (a guess)
 START_DELAY = 0.6               # s before a stopped dog's legs respond (measured)
 STEP_HZ = 2.5                   # trot steps per second, for the drawing only
+TRAIL = 500                     # points of the path drawn behind the dog
+# Small views that turn with the dog: from the front (shows the lean) and its right (nose).
+FRONT = dict(azimuth=0.0, elevation=4.0, distance=48.0, follow=True, insets=False)
+SIDE = dict(FRONT, azimuth=-90.0)
 
 
 def _clamp(v: float, limit: float) -> float:
     return max(-limit, min(limit, float(v)))
 
 
-def _approach(value: float, target: float, step: float) -> float:
-    return target if abs(target - value) <= step else value + math.copysign(step, target - value)
-
-
 class SimXgo:
     """The motion board's side of xgolib (``attitude``/``move``/``turn``/``stop``) with physics.
 
-    :param roll_right_sign: +1 if a positive xgolib roll leans the dog to its right.
-    :param pitch_up_sign: +1 if a positive xgolib pitch raises the nose.
+    :param roll_right_sign: +1 if a positive xgolib roll leans the dog to its right (not
+        measured on the real dog; -1 shows what the wrong guess looks like).
     """
 
-    def __init__(self, roll_right_sign: float = 1.0, pitch_up_sign: float = 1.0,
-                 att_rate: float = ATT_RATE, start_delay: float = START_DELAY) -> None:
-        self.roll_right_sign, self.pitch_up_sign = roll_right_sign, pitch_up_sign
-        self.att_rate, self.start_delay = att_rate, start_delay
+    def __init__(self, roll_right_sign: float = 1.0) -> None:
+        self.roll_right_sign = roll_right_sign
         self.t = 0.0
         self.x = self.y = 0.0           # cm on the floor
         self.heading = 0.0              # degrees, anticlockwise from +x (seen from above)
@@ -96,7 +76,7 @@ class SimXgo:
         self.live_at = 0.0
         self.phase = 0.0                # gait, for the drawing
         self.stride = 0.0               # 0 standing .. 1 stepping
-        self.trail = [(0.0, 0.0)]
+        self.trail = collections.deque([(0.0, 0.0)], maxlen=TRAIL)
 
     # ---- xgolib (what pi_xgo_bridge.remote_command calls) ------------------------------
     def attitude(self, axes, values) -> None:
@@ -108,7 +88,7 @@ class SimXgo:
 
     def _wake(self) -> None:
         if not (self.walk or self.yaw):
-            self.live_at = self.t + self.start_delay
+            self.live_at = self.t + START_DELAY
 
     def move(self, axis: str, value: float) -> None:
         if axis == "x":
@@ -135,7 +115,7 @@ class SimXgo:
 
     @property
     def nose_up(self) -> float:
-        return self.pitch_up_sign * self.pitch
+        return self.pitch
 
     @property
     def stepping(self) -> bool:
@@ -144,34 +124,32 @@ class SimXgo:
     def advance(self, dt: float) -> None:
         while dt > 1e-9:
             step = min(dt, 0.02)
-            self.roll = _approach(self.roll, self.target_roll, self.att_rate * step)
-            self.pitch = _approach(self.pitch, self.target_pitch, self.att_rate * step)
+            self.roll = approach(self.roll, self.target_roll, ATT_RATE * step)
+            self.pitch = approach(self.pitch, self.target_pitch, ATT_RATE * step)
             if self.stepping:
                 self.heading += math.copysign(FakeXgo.deg_per_s(self.yaw), self.yaw) * step
                 v = math.copysign(FakeXgo.cm_per_s(self.walk), self.walk)
                 self.x += v * step * math.cos(math.radians(self.heading))
                 self.y += v * step * math.sin(math.radians(self.heading))
                 self.phase += 2 * math.pi * STEP_HZ * step
-            self.stride = _approach(self.stride, 1.0 if self.stepping else 0.0, 4 * step)
+            self.stride = approach(self.stride, 1.0 if self.stepping else 0.0, 4 * step)
             self.t += step
             dt -= step
         if math.dist(self.trail[-1], (self.x, self.y)) > 0.5:
             self.trail.append((self.x, self.y))
 
 
-class SimLink:
-    """``XgoLink`` for a simulated dog: the Pi's parser and watchdog in front of ``SimXgo``."""
+class SimLink(XgoLink):
+    """``XgoLink`` for a simulated dog: the Pi's parser and watchdog in front of ``SimXgo``.
+    ``tilt`` and ``stop`` are XgoLink's own, so the Pi's checks see what the real ones send."""
 
-    base_url = "sim"
-
-    def __init__(self, board: Optional[SimXgo] = None, clock: Callable[[], float] = time.monotonic,
-                 watchdog_s: Optional[float] = None) -> None:
+    def __init__(self, board: Optional[SimXgo] = None,
+                 clock: Callable[[], float] = time.monotonic) -> None:
         self.board = board or SimXgo()
         self._clock = clock
         self._last = clock()
         self.lock = threading.RLock()          # the gesture loop and a drawing thread share it
-        kw = {} if watchdog_s is None else {"timeout": watchdog_s}
-        self.watchdog = CommandWatchdog(lambda fn: fn(self.board), clock=clock, **kw)
+        self.watchdog = CommandWatchdog(lambda fn: fn(self.board), clock=clock)
 
     def sync(self) -> None:
         """Move the simulation up to now and let the watchdog look."""
@@ -189,7 +167,7 @@ class SimLink:
             self.sync()
             copy = SimXgo.__new__(SimXgo)
             copy.__dict__.update(self.board.__dict__)
-            copy.trail = list(self.board.trail)
+            copy.trail = list(self.board.trail)          # (the deque keeps changing)
             return copy
 
     def _command(self, payload: dict) -> dict:
@@ -213,35 +191,13 @@ class SimLink:
                 "imu": {"rotation": {"roll": b.roll, "pitch": b.pitch, "yaw": b.heading}}}
 
     def write(self, walk: float = 0.0, yaw: float = 0.0) -> dict:
-        return self._command({"walk": walk, "yaw": yaw})
-
-    def tilt(self, roll: float = 0.0, pitch: float = 0.0) -> dict:
-        # Clamped like XgoLink.tilt, so the Pi's range check sees what the real one would.
-        return self._command({"tilt": {"roll": round(_clamp(roll, ROLL_MAX), 2),
-                                       "pitch": round(_clamp(pitch, PITCH_MAX), 2)}})
-
-    def stop(self) -> dict:
-        return self.write(0.0, 0.0)
+        return self._command({"walk": walk, "yaw": yaw})     # the Pi's range check, not XgoLink's
 
 
 def seen_angle(hand_angle: float, board: SimXgo) -> float:
     """The hand's angle as the leaning camera sees it."""
 
     return hand_angle - board.lean_right
-
-
-def camera_view(frame, board: SimXgo, fov: float = CAMERA_FOV):
-    """``frame`` as the dog's camera would see it with the body leaning (for ``--sim``)."""
-
-    import cv2
-
-    h, w = frame.shape[:2]
-    # Leaning right turns the camera clockwise, so the picture turns anticlockwise
-    # (OpenCV: + = anticlockwise). Nose up moves the scene down the picture.
-    m = cv2.getRotationMatrix2D((w / 2, h / 2), board.lean_right, 1.0)
-    focal = (w / 2) / math.tan(math.radians(fov / 2))
-    m[1, 2] += focal * math.tan(math.radians(board.nose_up))
-    return cv2.warpAffine(frame, m, (w, h), borderMode=cv2.BORDER_CONSTANT, borderValue=(40, 40, 40))
 
 
 # ---- drawing ---------------------------------------------------------------------------------
@@ -320,12 +276,8 @@ class DogView:
         self.azimuth, self.elevation, self.distance = azimuth, elevation, distance
         self.follow = follow                    # turn the view with the dog
         self.focal = (self.h / 2) / math.tan(math.radians(fov / 2))
-        # Small views that turn with the dog: from the front (lean) and its right (nose).
-        self.insets = [] if not insets else [
-            ("front (lean)", DogView((200, 150), 0.0, 4.0, 48.0, follow=True, insets=False)),
-            ("right side (nose)", DogView((200, 150), -90.0, 4.0, 48.0, follow=True,
-                                          insets=False)),
-        ]
+        self.insets = [] if not insets else [("front (lean)", DogView((200, 150), **FRONT)),
+                                             ("right side (nose)", DogView((200, 150), **SIDE))]
 
     @property
     def frame_size(self) -> tuple:
@@ -537,33 +489,37 @@ def _near(value: float, want: float, tol: float = 1.5) -> bool:
     return abs(value - want) <= tol
 
 
+def leans(deg: float, expect: str, tol: float = 1.5) -> dict:
+    """``Step`` arguments: the dog ends the step leaning ``deg`` to its right."""
+
+    return dict(check=lambda r: _near(r.board.lean_right, deg, tol), expect=expect)
+
+
+STILL = dict(check=lambda r: r.moved < 0.1, expect="doesn't move")
 PALM = "Open_Palm"
+UPRIGHT = Step(1.0, hand(PALM, 0), "palm upright")
 SCENARIOS = [
     Scenario("lean", "Open palm tilted 15° each way: the dog leans as far, then levels.", [
-        Step(1.0, hand(PALM, 0), "palm upright"),
-        Step(3.0, hand(PALM, 15), "palm tilted 15° clockwise",
-             check=lambda r: _near(r.board.lean_right, 15), expect="leans ~15° right"),
+        UPRIGHT,
+        Step(3.0, hand(PALM, 15), "palm tilted 15° clockwise", **leans(15, "leans ~15° right")),
         Step(3.0, hand(PALM, -15), "palm tilted 15° anticlockwise",
-             check=lambda r: _near(r.board.lean_right, -15), expect="leans ~15° left"),
-        Step(1.5, None, "hand gone",
-             check=lambda r: _near(r.board.lean_right, 0, 0.5), expect="level again"),
+             **leans(-15, "leans ~15° left")),
+        Step(1.5, None, "hand gone", **leans(0, "level again", 0.5)),
     ]),
     Scenario("lean-limit", "A hand tilted 70°: the lean stops at the dog's 20° limit.", [
-        Step(1.0, hand(PALM, 0), "palm upright"),
-        Step(3.0, hand(PALM, 70), "palm tilted 70°",
-             check=lambda r: _near(r.board.lean_right, 20, 0.1), expect="leans 20° (the limit)"),
+        UPRIGHT,
+        Step(3.0, hand(PALM, 70), "palm tilted 70°", **leans(20, "leans 20° (the limit)", 0.1)),
     ]),
     Scenario("wrong-roll-sign", "If xgolib's roll is the other way round, the lean runs away "
              "to the limit: the sign to look for on the real dog.", [
-        Step(1.0, hand(PALM, 0), "palm upright"),
+        UPRIGHT,
         Step(3.0, hand(PALM, 10), "palm tilted 10°",
              check=lambda r: _near(abs(r.board.lean_right), 20, 0.1),
              expect="runs away to 20°"),
     ], roll_right_sign=-1.0),
     Scenario("flip-roll", "Same dog, with --flip-roll: it leans the right way again.", [
-        Step(1.0, hand(PALM, 0), "palm upright"),
-        Step(3.0, hand(PALM, 15), "palm tilted 15° clockwise",
-             check=lambda r: _near(r.board.lean_right, 15), expect="leans ~15° right"),
+        UPRIGHT,
+        Step(3.0, hand(PALM, 15), "palm tilted 15° clockwise", **leans(15, "leans ~15° right")),
     ], flip_roll=True, roll_right_sign=-1.0),
     Scenario("nose", "Thumb up/down raise and lower the nose; a fist levels it.", [
         Step(1.0, hand("Thumb_Up"), "thumb up",
@@ -575,8 +531,7 @@ SCENARIOS = [
              check=lambda r: _near(r.board.nose_up, 0, 0.5), expect="level"),
     ]),
     Scenario("no-walk", "Without --walk, pointing up does nothing.", [
-        Step(3.0, hand("Pointing_Up"), "pointing up",
-             check=lambda r: r.moved < 0.1, expect="doesn't move"),
+        Step(3.0, hand("Pointing_Up"), "pointing up", **STILL),
     ]),
     Scenario("walk", "With --walk: point up to walk forward, a fist stops it.", [
         Step(0.5, hand("Pointing_Up"), "pointing up (half a second)",
@@ -590,8 +545,7 @@ SCENARIOS = [
              check=lambda r: r.board.walk < 0 and r.moved > 10, expect="walks back"),
     ], walk=True),
     Scenario("shush", "With --walk: a finger on the lips (an unsure 'pointing up') doesn't walk.", [
-        Step(4.0, hand("Pointing_Up", score=0.7), "finger on lips",
-             check=lambda r: r.moved < 0.1, expect="doesn't move"),
+        Step(4.0, hand("Pointing_Up", score=0.7), "finger on lips", **STILL),
     ], walk=True),
     Scenario("laptop-quiet", "The laptop stops sending: the Pi's watchdog stops and levels the dog.", [
         Step(2.0, hand(PALM, 30), "palm tilted 30°"),
@@ -625,10 +579,8 @@ def play(scenario: Scenario, fps: float = 30.0,
         end = t[0] + step.seconds
         while t[0] < end - 1e-9:
             t[0] = min(end, t[0] + dt)
-            reading = None
-            if step.hand is not None:
-                reading = HandReading(step.hand.gesture, step.hand.score,
-                                      seen_angle(step.hand.angle, link.board))
+            reading = None if step.hand is None else dataclasses.replace(
+                step.hand, angle=seen_angle(step.hand.angle, link.board))
             cmd: Command = ctrl.update(reading, t[0])
             if not step.quiet and t[0] - sent_at >= 1.0 / RATE_HZ - 1e-9:
                 sent_at = t[0]
@@ -646,8 +598,6 @@ def main(argv=None) -> int:
     p.add_argument("names", nargs="*", help="scenarios to run (default: all)")
     p.add_argument("--list", action="store_true", help="list the scenarios")
     p.add_argument("--record", type=Path, metavar="DIR", help="write one .mp4 per scenario")
-    p.add_argument("--no-window", action="store_true", help="just run the checks")
-    p.add_argument("--speed", type=float, default=1.0, help="playback speed in the window")
     args = p.parse_args(argv)
     if args.list:
         for s in SCENARIOS:
@@ -662,7 +612,7 @@ def main(argv=None) -> int:
     import cv2
 
     view = DogView()
-    window = not (args.no_window or args.record)
+    window = not args.record
     failed = 0
     try:
         for scenario in chosen:
@@ -673,14 +623,12 @@ def main(argv=None) -> int:
                                          cv2.VideoWriter_fourcc(*"mp4v"), 30, view.frame_size)
 
             def frame(board, caption, writer=writer):
-                if writer is None and not window:
-                    return
                 img = view.render(board, caption)
                 if writer is not None:
                     writer.write(img)
                 if window:
                     cv2.imshow("dog (simulated)", img)
-                    if cv2.waitKey(max(1, int(1000 / 30 / args.speed))) & 0xFF in (27, ord("q")):
+                    if cv2.waitKey(33) & 0xFF in (27, ord("q")):
                         raise KeyboardInterrupt
 
             run = play(scenario, on_frame=frame)

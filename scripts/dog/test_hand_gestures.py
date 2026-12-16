@@ -15,14 +15,15 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 import hand_gestures as hg  # noqa: E402
-from hand_gestures import (Command, DogOutput, GestureController, HandReading,  # noqa: E402
-                           MjpegFrames, hand_angle, iter_mjpeg, run)
+from hand_gestures import (Command, DogOutput, GestureController, MjpegFrames,  # noqa: E402
+                           hand_angle, iter_mjpeg, run)
+from sim3d import hand  # noqa: E402
 
 TESTDATA = Path(__file__).resolve().parent / "testdata"
 
 
 def palm(angle=0.0, gesture="Open_Palm", score=0.9):
-    return HandReading(gesture=gesture, score=score, angle=angle)
+    return hand(gesture, angle, score)
 
 
 def feed(ctrl, reading, start, seconds, rate=10):
@@ -188,6 +189,21 @@ def test_run_sends_at_the_command_rate_and_levels_on_exit() -> None:
     assert "nose up (Thumb_Up, 0.90)" in said and said[-1] == "Dog stopped and levelled."
 
 
+def test_stop_ends_run_even_without_camera_frames() -> None:
+    """The page's Stop must work when the dog's camera has gone quiet."""
+
+    class NoFrames:
+        error = "timed out"
+
+        def next(self, timeout=0.2):
+            return None
+
+    stop, dog = threading.Event(), FakeDog()
+    stop.set()
+    run(NoFrames(), None, GestureController(), DogOutput(dog), say=lambda _: None, stop=stop)
+    assert dog.sent[-2:] == [("stop",), ("tilt", 0.0, 0.0)]
+
+
 def mjpeg(parts):
     body = b""
     for jpeg in parts:
@@ -219,7 +235,7 @@ def test_mjpeg_frames_from_a_server() -> None:
             pass
 
     server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
-    threading.Thread(target=server.serve_forever, daemon=True).start()
+    threading.Thread(target=server.serve_forever, args=(0.05,), daemon=True).start()
     frames = MjpegFrames(f"http://127.0.0.1:{server.server_port}/stream").start()
     try:
         frame = frames.next(timeout=3.0)
@@ -251,7 +267,7 @@ def test_in_place_dog_refuses_any_walking_or_turning() -> None:
     safe = hg.InPlaceDog(dog)
     assert not safe.write(walk=8)["ok"] and not safe.write(yaw=20)["ok"]
     assert safe.write(0, 0)["ok"] and safe.tilt(5, -3)["ok"]
-    assert dog.sent == [("stop",), ("tilt", 5, -3)] and safe.refused == 2
+    assert dog.sent == [("stop",), ("tilt", 5, -3)]
 
 
 def test_walk_is_refused_for_the_real_dog(capsys) -> None:
@@ -308,7 +324,7 @@ def fake_pi():
 
     pi = ThreadingHTTPServer(("127.0.0.1", 0), Pi)
     pi.daemon_threads = True
-    threading.Thread(target=pi.serve_forever, daemon=True).start()
+    threading.Thread(target=pi.serve_forever, args=(0.05,), daemon=True).start()
     try:
         yield f"http://127.0.0.1:{pi.server_port}", bodies, link
     finally:
