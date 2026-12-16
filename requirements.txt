@@ -2,3 +2,6 @@ djitellopy==2.5.0
 # Tello / RoboMaster TT camera stream (tello_camera_stream.py)
 # Install on a machine with internet before joining the drone Wi‑Fi.
 opencv-python>=4.8.0
+# Hand gestures for the dog (scripts/dog/hand_gestures.py). mediapipe pulls in
+# opencv-contrib-python; keep it at the same version as opencv-python (both provide cv2).
+mediapipe>=1.3

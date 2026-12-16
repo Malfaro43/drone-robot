@@ -226,7 +226,10 @@ def test_stats_without_telemetry_fails():
     assert code == 1 and "Telemetry disabled" in out
 
 
-def test_silent_drone_fails_with_a_hint(pi):
+def test_silent_drone_fails_with_a_hint(pi, monkeypatch):
+    # "Ping works, UDP doesn't": stand in a ping that answers, since some machines
+    # (a sandboxed terminal, macOS 27) get no reply even from 127.0.0.1.
+    monkeypatch.setattr(comm_check, "ping", lambda host: 1.0)
     code, out, drones = run(["--no-dog", "--drone", "127.0.0.1"], fail_connect=True)
     assert code == 1
     assert 'SDK mode ("command")' in out and "Local Network" in out   # ping works, UDP doesn't

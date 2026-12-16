@@ -41,3 +41,43 @@ Hold the drone and tilt it: the dog leans the same way, feet planted (xgolib `at
 ```
 
 Which way is positive on each robot hasn't been checked on hardware: if the dog leans away from the drone's tilt, use `--flip-roll` / `--flip-pitch`.
+
+## Dog follows hand gestures (`hand_gestures.py`)
+
+The dog watches its own camera (the Pi's `/stream`) and reacts to one hand, read by MediaPipe's gesture model:
+
+| Gesture | Dog |
+|---|---|
+| Open palm | leans side to side as far as your hand tilts, up to its 20° limit (feet planted) |
+| Thumb up / down | nose up / down 10° (its limit) |
+| Fist | stops and stands level, at once |
+| No hand for 0.7 s | stands level |
+| Pointing up / victory, only with `--walk` | walks forward / back slowly (speed 8) |
+
+A gesture must be seen for 0.3 s before the dog acts on it. Walking needs 0.6 s and a confidence of 0.8, stops when the gesture is gone for 0.4 s, and is off unless you pass `--walk`. Without it every command is a lean clamped to ±20° roll and ±10° pitch. Ctrl+C stops and levels the dog; the Pi's watchdog does the same if the laptop goes quiet.
+
+A palm counts when MediaPipe says so or when all four fingers are straight (tips well past their middle joints, which doesn't depend on how the hand is turned): the model's own label fades as a palm tilts. The dog's camera leans with it, so the script adds the dog's own lean back to the hand angle it sees, reading a new angle only once the body has been still for 0.45 s so a late picture can't make it wobble. If the lean runs away to one side and stays there, the roll sign is the other way round: use `--flip-roll`. Which sign of xgolib roll and pitch is "right" and "nose up" hasn't been checked on hardware (`ROLL_SIGN`, `PITCH_UP_SIGN`).
+
+```bash
+.venv/bin/python scripts/dog/hand_gestures.py                        # the dog, router layout
+.venv/bin/python scripts/dog/hand_gestures.py --walk
+.venv/bin/python scripts/dog/hand_gestures.py --dry-run --source webcam --show   # no dog
+```
+
+The model (`models/gesture_recognizer.task`, 8 MB) downloads on first use: run it once on a Wi-Fi with internet before joining the router.
+
+**Checking the recogniser:** `gesture_eval.py --download 30` fetches 30 labelled photos per gesture from HaGRID (CC BY-SA 4.0, into `data/hagrid/`, not committed) and reports what the dog would do for each, plus how well the hand angle follows rotated palms. On that sample (2026-12-14): our gestures read correctly 183/210; palms rotated ±20-40° are still read as palms 230/232 (MediaPipe's label alone: 94/232); other hand shapes trigger an action 68/360, nearly all a lean from "four" or a relaxed open hand (a walk 1/360); the hand angle is within 0.8° (median) of the true rotation.
+
+## Simulated dog in 3D (`sim3d.py`)
+
+A 3D XGO Lite in an OpenCV window (no browser, works offline). `SimLink` has the same `read`/`write`/`tilt`/`stop` as `XgoLink`, and every command goes through the Pi's own `pi_xgo_bridge.remote_command` (parser, range checks, 1 s watchdog) into `SimXgo`, a model of the motion board: the body leans at `ATT_RATE` (a guess), walking and turning use the speeds in `sim_dog.py`, and a stopped dog waits 0.6 s before its legs move. In the scenarios its camera leans with the body, so `hand_gestures`' lean correction is exercised; live (`--sim`) the picture comes from the Mac's camera and stays level. The window shows the dog from where you'd stand, plus a front view (lean) and a side view (nose).
+
+```bash
+.venv/bin/python scripts/dog/hand_gestures.py --sim --show   # your webcam drives the 3D dog
+.venv/bin/python scripts/dog/hand_gestures.py --sim --source clip.mp4 --record sim.mp4
+.venv/bin/python scripts/dog/sim3d.py                        # the scenarios, in a window
+.venv/bin/python scripts/dog/sim3d.py --record out/          # one .mp4 per scenario
+.venv/bin/python scripts/dog/sim3d.py --list
+```
+
+**The 3D test suite** is the list `SCENARIOS` in `sim3d.py`: scripted hands go through the real `GestureController` into the simulated dog, and each step checks where the dog ended up (palm at 15° leans it 15°, thumb up raises the nose 10°, pointing up walks only with `--walk`, a fist stops it at once, an unsure "pointing up" never walks, the watchdog levels and stops it when the laptop goes quiet, and a wrong roll sign runs away to the limit until `--flip-roll`). `test_sim3d.py` runs every scenario under pytest, and `sim3d.py` plays the same ones on screen. Body sizes, `ATT_RATE` and the camera's field of view are approximate; the roll/pitch signs are the unchecked ones from `hand_gestures`.

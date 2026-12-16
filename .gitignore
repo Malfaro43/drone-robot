@@ -5,3 +5,5 @@ __pycache__/
 .DS_Store
 sim.html
 map.json
+models/
+data/

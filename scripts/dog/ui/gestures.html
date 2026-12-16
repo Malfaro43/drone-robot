@@ -1,0 +1,291 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Hand gestures · dog</title>
+<style>
+:root {
+  --bg: #e8edf2; --panel: #fbfcfd; --ink: #15212c; --muted: #5b6977; --line: #c9d2db;
+  --accent: #1f4fb8; --accent-soft: #dfe7f8; --go: #1d7b45; --caution: #a8650a;
+  --stop: #b02a24; --screen: #11181f; --r: 10px;
+  --ui: "Avenir Next", "Segoe UI Variable Text", "Segoe UI", system-ui, -apple-system, sans-serif;
+  --mono: "SF Mono", ui-monospace, Menlo, Consolas, monospace;
+  color-scheme: light;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #121a22; --panel: #19232d; --ink: #e2e9f0; --muted: #96a4b2; --line: #2d3a47;
+    --accent: #84a9ff; --accent-soft: #22324d; --go: #4cc27f; --caution: #d9962c;
+    --stop: #f0675c; --screen: #0b1117; color-scheme: dark;
+  }
+}
+* { box-sizing: border-box; }
+html { font-family: var(--ui); font-size: 15px; line-height: 1.4; color: var(--ink); background: var(--bg); }
+body { margin: 0; min-height: 100dvh; display: flex; flex-direction: column;
+       padding: 0 clamp(14px, 2.2vw, 28px) 18px; gap: 14px; }
+h1, h2, p, figure, ol { margin: 0; }
+h1 { font-size: 1.25rem; font-weight: 600; }
+h2 { font-size: 0.8rem; font-weight: 600; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted); }
+button { font: inherit; cursor: pointer; border-radius: 7px; padding: 0.4em 1.1em; font-weight: 600; }
+:focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
+[hidden] { display: none !important; }
+
+/* header */
+.top { display: flex; align-items: center; gap: 12px 20px; flex-wrap: wrap; padding-top: 14px; }
+.mode { font-size: 0.8rem; font-weight: 600; padding: 3px 10px; border-radius: 999px;
+        background: var(--accent-soft); color: var(--accent); }
+.status { display: flex; align-items: center; gap: 8px; color: var(--muted); font-size: 0.9rem; margin-left: auto; }
+.dot { width: 9px; height: 9px; border-radius: 50%; background: var(--go); }
+.stopped .dot { background: var(--muted); }
+.stop { border: 1px solid var(--stop); background: var(--stop); color: #fff; }
+.stop:disabled { opacity: 0.4; cursor: default; }
+
+/* the two screens */
+.stage { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
+.panel { background: var(--panel); border: 1px solid var(--line); border-radius: var(--r);
+         padding: 12px; display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+.head { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; }
+.note { font-size: 0.8rem; color: var(--muted); }
+.screen { position: relative; aspect-ratio: 4 / 3; border-radius: 8px; overflow: hidden; background: var(--screen); }
+.screen > img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; display: block; }
+.screen.dog { background: #e4e9e4; }
+.insets { position: absolute; right: 10px; bottom: 10px; display: flex; gap: 8px; width: 46%; }
+.insets figure { flex: 1; position: relative; aspect-ratio: 4 / 3; border-radius: 6px; overflow: hidden;
+                 border: 1px solid rgba(0, 0, 0, 0.18); box-shadow: 0 1px 6px rgba(0, 0, 0, 0.12); background: #e4e9e4; }
+.insets img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.insets figcaption { position: absolute; left: 6px; top: 4px; font-size: 0.8rem; font-weight: 600; color: #46505a; }
+.badge { position: absolute; left: 10px; top: 10px; font-weight: 600; font-size: 0.9rem;
+         padding: 4px 11px; border-radius: 999px; background: rgba(17, 24, 31, 0.72); color: #fff; }
+.badge.lost { background: rgba(17, 24, 31, 0.45); color: #c9d2db; font-weight: 500; }
+.blank { position: absolute; inset: 0; display: grid; place-items: center; color: #8d99a5; font-size: 0.9rem; }
+
+/* readouts under each screen */
+.readout { display: grid; grid-template-columns: auto 1fr auto; align-items: center; gap: 8px 12px; min-height: 92px; }
+.big { grid-column: 1 / -1; font-size: 1.6rem; font-weight: 600; }
+.big small { font-size: 0.9rem; font-weight: 500; color: var(--muted); margin-left: 6px; }
+.label { font-size: 0.8rem; color: var(--muted); }
+.value { font-family: var(--mono); font-size: 0.9rem; text-align: right; min-width: 7ch; }
+.bar { height: 8px; border-radius: 4px; background: var(--line); position: relative; overflow: hidden; }
+.bar > i { position: absolute; inset: 0; background: var(--accent); border-radius: 4px;
+           transform-origin: left; transform: scaleX(0); transition: transform 0.12s linear; }
+.bar.low > i { background: var(--caution); }
+.gauge { height: 8px; border-radius: 4px; background: var(--line); position: relative; }
+.gauge::after { content: ""; position: absolute; left: 50%; top: -3px; bottom: -3px; width: 2px; margin-left: -1px; background: var(--muted); opacity: 0.6; }
+/* The fill grows from the centre: scaleX(+1) to the right end, scaleX(-1) to the left. */
+.gauge > i { position: absolute; top: 0; bottom: 0; left: 50%; width: 50%; background: var(--accent);
+             transform-origin: left; transform: scaleX(0); transition: transform 0.12s linear; }
+.hold { grid-column: 1 / -1; display: grid; grid-template-columns: auto 1fr; gap: 10px; align-items: center; font-size: 0.9rem; color: var(--muted); }
+.walking { color: var(--go); font-weight: 600; }
+
+/* gestures and messages */
+.lower { display: grid; grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr); gap: 14px; }
+table { width: 100%; border-collapse: collapse; font-size: 0.9rem; }
+td { padding: 6px 8px; border-top: 1px solid var(--line); }
+tr:first-child td { border-top: 0; }
+td:first-child { font-weight: 600; width: 34%; }
+td.extra { color: var(--muted); font-size: 0.8rem; text-align: right; }
+tr.off td { color: var(--muted); }
+tr.off td:first-child { font-weight: 500; }
+tr.active td { background: var(--accent-soft); }
+tr.active td:first-child { box-shadow: inset 3px 0 0 var(--accent); }
+tr.seen td:first-child::after { content: " · seen"; color: var(--accent); font-weight: 500; font-size: 0.8rem; }
+#events { list-style: none; padding: 0; font-size: 0.9rem; display: flex; flex-direction: column; gap: 4px; }
+#events time { font-family: var(--mono); color: var(--muted); margin-right: 8px; font-size: 0.8rem; }
+.empty { color: var(--muted); font-size: 0.9rem; }
+
+.stopped .screen > img, .stopped .insets { opacity: 0.35; }
+.banner { display: none; padding: 10px 14px; border-radius: var(--r); background: var(--panel);
+          border: 1px solid var(--line); font-weight: 500; }
+.stopped .banner { display: block; }
+
+@media (max-width: 900px) {
+  .stage, .lower { grid-template-columns: 1fr; }
+  .status { margin-left: 0; }
+}
+@media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
+</style>
+</head>
+<body>
+<header class="top">
+  <h1>Hand gestures</h1>
+  <span class="mode" id="mode">Simulated dog</span>
+  <div class="status"><span class="dot"></span><span id="status">Starting…</span></div>
+  <button class="stop" id="stop" type="button">Stop</button>
+</header>
+<p class="banner" role="status">Stopped. The dog was stopped and levelled.</p>
+
+<main class="stage">
+  <section class="panel" aria-labelledby="hand-h">
+    <div class="head"><h2 id="hand-h">Your hand</h2><span class="note" id="cam-note"></span></div>
+    <div class="screen">
+      <div class="blank">Waiting for the camera…</div>
+      <img src="/camera.mjpg" alt="Camera picture with the tracked hand">
+      <span class="badge lost" id="badge">No hand</span>
+    </div>
+    <div class="readout">
+      <div class="big" id="gesture">No hand</div>
+      <span class="label">Sure</span><div class="bar" id="score-bar"><i></i></div><span class="value" id="score">–</span>
+      <span class="label">Angle</span><div class="gauge" id="angle-g"><i></i></div><span class="value" id="angle">–</span>
+    </div>
+  </section>
+
+  <section class="panel" aria-labelledby="dog-h">
+    <div class="head"><h2 id="dog-h">Dog</h2><span class="note" id="dog-note"></span></div>
+    <div class="screen dog">
+      <img src="/dog.mjpg" alt="The simulated dog in 3D">
+      <div class="insets">
+        <figure><img src="/front.mjpg" alt="The dog from the front"><figcaption>Front</figcaption></figure>
+        <figure><img src="/side.mjpg" alt="The dog from its right side"><figcaption>Side</figcaption></figure>
+      </div>
+    </div>
+    <div class="readout">
+      <div class="big" id="action">Standing level</div>
+      <div class="hold" id="hold" hidden><span id="hold-name"></span><div class="bar"><i id="hold-bar"></i></div></div>
+      <span class="label">Lean</span><div class="gauge" id="lean-g"><i></i></div><span class="value" id="lean">–</span>
+      <span class="label">Nose</span><div class="gauge" id="nose-g"><i></i></div><span class="value" id="nose">–</span>
+    </div>
+  </section>
+</main>
+
+<section class="lower">
+  <div class="panel"><h2>Gestures</h2><table id="table" aria-label="Gestures and what the dog does"></table></div>
+  <div class="panel"><h2>Messages</h2><ol id="events"></ol></div>
+</section>
+
+<script>
+"use strict";
+const $ = (id) => document.getElementById(id);
+const ACTIONS = {
+  "level": "Standing level", "lean": "Leaning with your hand", "nose up": "Nose up",
+  "nose down": "Nose down", "stop": "Stopped", "walk forward": "Walking forward",
+  "walk back": "Walking back",
+};
+const DOES = {
+  "lean": "Leans with your hand", "nose up": "Nose up", "nose down": "Nose down",
+  "stop": "Stops and stands level", "walk forward": "Walks forward slowly",
+  "walk back": "Walks back slowly",
+};
+const MODES = {
+  sim: ["Simulated dog", "Doing what your gestures say"],
+  dog: ["Real dog", "What the dog should be doing"],
+  "dry-run": ["Dry run", "Nothing is sent to the dog"],
+};
+
+function gauge(id, value, limit) {
+  const v = Math.max(-limit, Math.min(limit, value));
+  $(id + "-g").firstElementChild.style.transform = `scaleX(${v / limit})`;
+}
+function deg(v, plus, minus) {
+  if (Math.abs(v) < 0.5) return "0°";
+  return Math.abs(v).toFixed(0) + "° " + (v > 0 ? plus : minus);
+}
+
+let tableKey = "";
+function drawTable(s) {
+  const key = JSON.stringify(s.gestures);
+  if (key !== tableKey) {
+    tableKey = key;
+    $("table").replaceChildren(...s.gestures.map((g) => {
+      const tr = document.createElement("tr");
+      tr.dataset.gesture = g.gesture;
+      tr.dataset.action = g.action;
+      tr.className = g.enabled ? "" : "off";
+      const extra = g.walk ? (g.enabled ? "walking on" : "needs “Let it walk”") : "";
+      for (const [text, cls] of [[g.name, ""], [DOES[g.action] || g.action, ""], [extra, "extra"]]) {
+        const td = document.createElement("td");
+        td.textContent = text;
+        if (cls) td.className = cls;
+        tr.append(td);
+      }
+      return tr;
+    }));
+  }
+  const seen = s.hand && s.hand.gesture;
+  for (const tr of $("table").rows) {
+    tr.classList.toggle("active", tr.dataset.action === s.action);
+    tr.classList.toggle("seen", tr.dataset.gesture === seen && tr.dataset.action !== s.action);
+  }
+}
+
+function draw(s) {
+  const [mode, note] = MODES[s.mode] || MODES.sim;
+  $("mode").textContent = mode;
+  $("dog-note").textContent = note;
+  $("status").textContent = `Running · ${s.fps.toFixed(0)} fps`;
+  $("cam-note").textContent = s.flip_roll ? "lean flipped" : "";
+
+  const h = s.hand;
+  $("gesture").textContent = h ? h.name : "No hand";
+  $("badge").textContent = h ? h.name : "No hand";
+  $("badge").classList.toggle("lost", !h);
+  const bar = $("score-bar");
+  bar.firstElementChild.style.transform = `scaleX(${h ? h.score : 0})`;
+  bar.classList.toggle("low", !!h && h.score < 0.6);
+  $("score").textContent = h ? Math.round(h.score * 100) + "%" : "–";
+  gauge("angle", h ? h.angle : 0, 60);
+  $("angle").textContent = h ? deg(h.angle, "right", "left") : "–";
+
+  const d = s.dog;
+  let action = ACTIONS[s.action] || s.action;
+  if (d.about_to_walk) action = "About to walk";
+  $("action").replaceChildren(action);
+  if (d.walk && !d.about_to_walk) {
+    const small = document.createElement("small");
+    small.textContent = `${d.moved.toFixed(0)} cm so far`;
+    $("action").append(small);
+  }
+  $("action").classList.toggle("walking", !!d.walk);
+  gauge("lean", d.lean, 20);
+  $("lean").textContent = deg(d.lean, "right", "left");
+  gauge("nose", d.nose, 10);
+  $("nose").textContent = deg(d.nose, "up", "down");
+  const p = s.pending;
+  $("hold").hidden = !p;
+  if (p) {
+    $("hold-name").textContent = `Holding ${p.name}`;
+    $("hold-bar").style.transform = `scaleX(${p.progress})`;
+  }
+  drawTable(s);
+
+  const ev = s.events;
+  if (!ev.length) {
+    $("events").innerHTML = '<li class="empty">Nothing yet.</li>';
+  } else {
+    $("events").replaceChildren(...ev.map((e) => {
+      const li = document.createElement("li");
+      const t = document.createElement("time");
+      t.textContent = e.t;
+      li.append(t, e.text);
+      return li;
+    }));
+  }
+}
+
+let misses = 0, stopped = false;
+async function poll() {
+  if (stopped) return;
+  try {
+    const r = await fetch("/state", { cache: "no-store" });
+    if (!r.ok) throw new Error(r.status);
+    misses = 0;
+    draw(await r.json());
+  } catch (e) {
+    if (++misses >= 3) {
+      stopped = true;
+      document.body.classList.add("stopped");
+      $("status").textContent = "Stopped";
+      $("stop").disabled = true;
+      return;
+    }
+  }
+  setTimeout(poll, 120);
+}
+$("stop").addEventListener("click", async () => {
+  $("stop").disabled = true;
+  try { await fetch("/stop", { method: "POST" }); } catch (e) { /* already gone */ }
+});
+poll();
+</script>
+</body>
+</html>

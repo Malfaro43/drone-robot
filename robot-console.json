@@ -427,6 +427,38 @@
       ]
     },
     {
+      "id": "hand-gestures",
+      "title": "Dog follows hand gestures",
+      "group": "Dog",
+      "description": "Show the dog's camera your hand. A page shows the hand and what the dog should be doing.",
+      "run": [
+        "scripts/dog/hand_gestures.py"
+      ],
+      "network_args": [
+        "net",
+        "pi"
+      ],
+      "uses": [
+        "dog"
+      ],
+      "moves": [
+        "dog"
+      ],
+      "long_running": true,
+      "args": [
+        {
+          "name": "walk",
+          "type": "bool",
+          "label": "Let it walk (point up: forward, victory: back)"
+        },
+        {
+          "name": "flip-roll",
+          "type": "bool",
+          "label": "Lean the other way"
+        }
+      ]
+    },
+    {
       "id": "mirror-tilt",
       "title": "Dog copies drone tilt",
       "group": "Drone and dog",
@@ -576,6 +608,38 @@
         }
       ],
       "more": true
+    },
+    {
+      "id": "sim-gestures",
+      "title": "Simulated dog: hand gestures",
+      "group": "Practice",
+      "description": "Opens a page: your Mac's camera with the hand tracked, and a 3D dog doing what your gestures say. No robot moves.",
+      "run": [
+        "scripts/dog/hand_gestures.py",
+        "--sim"
+      ],
+      "long_running": true,
+      "args": [
+        {
+          "name": "walk",
+          "type": "bool",
+          "label": "Let it walk"
+        },
+        {
+          "name": "flip-roll",
+          "type": "bool",
+          "label": "Lean the other way"
+        }
+      ]
+    },
+    {
+      "id": "sim3d",
+      "title": "3D dog tests",
+      "group": "Practice",
+      "description": "Plays the gesture scenarios on a 3D dog in a window and checks each one.",
+      "run": [
+        "scripts/dog/sim3d.py"
+      ]
     },
     {
       "id": "stress",
