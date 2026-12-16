@@ -52,15 +52,19 @@ The dog watches its own camera (the Pi's `/stream`) and reacts to one hand, read
 | Thumb up / down | nose up / down 10° (its limit) |
 | Fist | stops and stands level, at once |
 | No hand for 0.7 s | stands level |
-| Pointing up / victory, only with `--walk` | walks forward / back slowly (speed 8) |
+| Pointing up / victory, only with `--walk` in `--sim` or `--dry-run` | walks forward / back slowly (speed 8) |
 
-A gesture must be seen for 0.3 s before the dog acts on it. Walking needs 0.6 s and a confidence of 0.8, stops when the gesture is gone for 0.4 s, and is off unless you pass `--walk`. Without it every command is a lean clamped to ±20° roll and ±10° pitch. Ctrl+C stops and levels the dog; the Pi's watchdog does the same if the laptop goes quiet.
+A gesture must be seen for 0.3 s before the dog acts on it. Every command is a lean clamped to ±20° roll and ±10° pitch.
+
+**The real dog only leans in place.** It never walks, turns or steps sideways: `--walk` is refused unless you add `--sim` or `--dry-run`, and every command to the dog goes through `InPlaceDog`, which drops anything with walking or turning in it. Ctrl+C, the console's Stop, or the page's Stop button all stop and level the dog; the Pi's watchdog does the same if the laptop goes quiet.
+
+**The page** (http://127.0.0.1:8790/, opens by itself; `--no-ui` to skip it) shows the dog's camera with the hand it sees, what the dog should be doing on a 3D model, what the dog itself reports (roll, pitch, battery, or why it can't be read) and a Stop button. With `--sim` the same page uses this Mac's camera and only the 3D dog moves.
 
 A palm counts when MediaPipe says so or when all four fingers are straight (tips well past their middle joints, which doesn't depend on how the hand is turned): the model's own label fades as a palm tilts. The dog's camera leans with it, so the script adds the dog's own lean back to the hand angle it sees, reading a new angle only once the body has been still for 0.45 s so a late picture can't make it wobble. If the lean runs away to one side and stays there, the roll sign is the other way round: use `--flip-roll`. Which sign of xgolib roll and pitch is "right" and "nose up" hasn't been checked on hardware (`ROLL_SIGN`, `PITCH_UP_SIGN`).
 
 ```bash
 .venv/bin/python scripts/dog/hand_gestures.py                        # the dog, router layout
-.venv/bin/python scripts/dog/hand_gestures.py --walk
+.venv/bin/python scripts/dog/hand_gestures.py --sim --walk            # Mac camera, 3D dog only
 .venv/bin/python scripts/dog/hand_gestures.py --dry-run --source webcam --show   # no dog
 ```
 

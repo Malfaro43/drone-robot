@@ -95,13 +95,14 @@ def draw_hand(frame, landmarks):
     return frame
 
 
-def gesture_table(walk: bool) -> list:
-    """The rows of the page's gesture table."""
+def gesture_table(walk: bool, can_walk: bool = True) -> list:
+    """The rows of the page's gesture table (no walking rows for the real dog)."""
 
     rows = [{"gesture": g, "name": GESTURE_NAMES.get(g, g), "action": a.name, "walk": False,
              "enabled": True} for g, a in ACTIONS.items()]
-    rows += [{"gesture": g, "name": GESTURE_NAMES.get(g, g), "action": a.name, "walk": True,
-              "enabled": walk} for g, a in WALK_ACTIONS.items()]
+    if can_walk:
+        rows += [{"gesture": g, "name": GESTURE_NAMES.get(g, g), "action": a.name,
+                  "walk": True, "enabled": walk} for g, a in WALK_ACTIONS.items()]
     return rows
 
 
@@ -114,8 +115,12 @@ class GestureUI:
 
     def __init__(self, reader: GestureReader, controller: GestureController, sim: SimLink,
                  mode: str, flip_roll: bool = False, port: int = 8790,
-                 clock=time.monotonic) -> None:
+                 clock=time.monotonic, real=None, real_every_s: float = 0.5,
+                 camera: str = "This Mac's camera") -> None:
+        self.camera = camera                                  # where the picture comes from
         self.reader, self.controller, self.sim = reader, controller, sim
+        self.real, self.real_every_s = real, real_every_s    # the real dog, for its readings
+        self._real: Optional[dict] = None
         self.mode, self.flip_roll, self.port = mode, flip_roll, port
         self.clock = clock
         self.boxes = {name: Mailbox() for name in ("camera", "dog", "front", "side")}
@@ -178,8 +183,10 @@ class GestureUI:
         state.update(
             running=not self._closed.is_set(), mode=self.mode, fps=round(fps, 1),
             walk=bool(set(WALK_ACTIONS) & set(self.controller.actions)),
+            real=self._real, camera=self.camera,
             flip_roll=self.flip_roll,
-            gestures=gesture_table(bool(set(WALK_ACTIONS) & set(self.controller.actions))),
+            gestures=gesture_table(bool(set(WALK_ACTIONS) & set(self.controller.actions)),
+                                   can_walk=self.mode != "dog"),
             dog={"lean": round(board.lean_right, 1), "nose": round(board.nose_up, 1),
                  "walk": board.walk, "yaw": board.yaw, "stepping": board.stepping,
                  "about_to_walk": about, "moved": round(math.hypot(board.x, board.y), 1),
@@ -198,6 +205,23 @@ class GestureUI:
                     self.boxes[name].put(jpeg)
             self._closed.wait(max(0.0, period - (time.monotonic() - started)))
 
+    def _read_real(self) -> None:
+        """What the real dog reports (its IMU and battery), for the page."""
+
+        while not self._closed.is_set():
+            try:
+                stats = self.real.read()
+            except Exception as exc:          # keep the page going whatever happens
+                stats = {"ok": False, "error": str(exc)}
+            if stats.get("ok"):
+                rotation = (stats.get("imu") or {}).get("rotation") or {}
+                self._real = {"ok": True, "roll": rotation.get("roll"),
+                              "pitch": rotation.get("pitch"),
+                              "battery": stats.get("battery_percent")}
+            else:
+                self._real = {"ok": False, "error": str(stats.get("error", "no reply"))[:160]}
+            self._closed.wait(self.real_every_s)
+
     def start(self) -> str:
         """Start serving (trying the next ports if this one is taken); returns the URL."""
 
@@ -213,6 +237,8 @@ class GestureUI:
         self.port = self.server.server_address[1]
         threading.Thread(target=self.server.serve_forever, name="gesture-ui", daemon=True).start()
         threading.Thread(target=self._draw_dog, name="gesture-ui-dog", daemon=True).start()
+        if self.real is not None:
+            threading.Thread(target=self._read_real, name="gesture-ui-real", daemon=True).start()
         return f"http://127.0.0.1:{self.port}/"
 
     def close(self) -> None:

@@ -10,7 +10,7 @@ Purpose:
         thumb down     nose down
         fist           stop and stand level
         no hand        stand level (after 0.7 s)
-      only with --walk:
+      only with --walk, and only with --sim or --dry-run (the real dog leans in place):
         pointing up    walk forward slowly
         victory        walk backward slowly
 
@@ -19,11 +19,13 @@ Purpose:
     doesn't jerk the dog around. Walking needs 0.6 s and a surer reading (0.8).
 
 Safety:
-    - Without ``--walk`` the dog never walks: every command is a body lean (xgolib
-      ``attitude``) clamped to ±20° roll, ±10° pitch.
-    - With ``--walk`` it walks only while you keep showing the walk gesture (a gap of
-      0.4 s stops it), at a slow speed (8, the speed ``chase.py`` uses). Showing it
-      a fist stops it at once.
+    - The real dog only leans in place: every command is a body lean (xgolib
+      ``attitude``, feet planted) clamped to ±20° roll, ±10° pitch. ``--walk`` is
+      refused for it, and ``InPlaceDog`` refuses any walking or turning speed before
+      it reaches the Pi, so it never moves forward, back or sideways.
+    - ``--walk`` (simulated dog or dry run only) walks while you keep showing the walk
+      gesture (a gap of 0.4 s stops it), slowly. A fist stops it at once.
+    - The page's Stop button ends the script, which stops and levels the dog.
     - Ctrl+C stops and levels the dog. If this laptop stops sending, the Pi does the
       same after 1 s.
     - ``--dry-run`` prints the commands instead of sending them, so you can try it
@@ -52,6 +54,7 @@ from __future__ import annotations
 
 import argparse
 import math
+import signal
 import sys
 import threading
 import time
@@ -374,6 +377,34 @@ class DogOutput:
             sleep(0.1)
 
 
+class InPlaceDog:
+    """The real dog, leaning only: any walking or turning speed is refused here, before it
+    can reach the Pi. Only ``tilt``, ``stop`` (zero speeds) and ``read`` get through."""
+
+    def __init__(self, dog) -> None:
+        self.dog = dog
+        self.refused = 0
+
+    @property
+    def base_url(self) -> str:
+        return getattr(self.dog, "base_url", "")
+
+    def read(self) -> dict:
+        return self.dog.read()
+
+    def tilt(self, roll: float = 0.0, pitch: float = 0.0) -> dict:
+        return self.dog.tilt(roll, pitch)
+
+    def stop(self) -> dict:
+        return self.dog.stop()
+
+    def write(self, walk: float = 0.0, yaw: float = 0.0) -> dict:
+        if walk or yaw:
+            self.refused += 1
+            return {"ok": False, "error": "Refused: this script only leans the dog in place."}
+        return self.dog.stop()
+
+
 class PrintDog:
     """Stands in for the dog with ``--dry-run``: prints commands when they change."""
 
@@ -510,7 +541,7 @@ def run(frames, reader, controller: GestureController, out: DogOutput, stop_afte
     """Read frames and drive the dog until Ctrl+C, the end of a video, or ``stop_after``."""
 
     start = clock()
-    sent_at, action, last_error = -math.inf, None, None
+    sent_at, action, last_error, last_problem = -math.inf, None, None, ""
     try:
         while stop_after is None or clock() - start < stop_after:
             try:
@@ -531,8 +562,12 @@ def run(frames, reader, controller: GestureController, out: DogOutput, stop_afte
             if now - sent_at >= 1.0 / RATE_HZ:
                 sent_at = now
                 reply = out.send(cmd)
-                if not reply.get("ok"):
-                    say(f"The dog didn't take it: {reply.get('error', 'no reply')}")
+                problem = "" if reply.get("ok") else str(reply.get("error", "no reply"))
+                if problem and problem != last_problem:          # once, not 10 times a second
+                    say(f"The dog didn't take it: {problem}")
+                elif last_problem and not problem:
+                    say("The dog is taking commands again.")
+                last_problem = problem
             if show is not None and frame is not None:
                 show(frame, reading, cmd)
     finally:
@@ -603,6 +638,10 @@ class Window:
         cv2.destroyAllWindows()
 
 
+def _stop_like_ctrl_c(*_args) -> None:
+    raise KeyboardInterrupt
+
+
 def main(argv=None) -> int:
     p = argparse.ArgumentParser(description="The dog reacts to hand gestures it sees.")
     p.add_argument("--walk", action="store_true",
@@ -627,9 +666,18 @@ def main(argv=None) -> int:
     network.add_args(p)
     args = p.parse_args(argv)
     net = network.from_args(args)
+    if threading.current_thread() is threading.main_thread():
+        # However it was started (a background job ignores Ctrl+C), Ctrl+C and the
+        # console's second stop step (terminate) both stop and level the dog.
+        signal.signal(signal.SIGINT, signal.default_int_handler)
+        signal.signal(signal.SIGTERM, _stop_like_ctrl_c)
     if args.sim and args.source == "dog":
         args.source = "webcam"           # a simulated dog has no camera of its own
 
+    real = None
+    if args.walk and not (args.sim or args.dry_run):
+        print("--walk only works with --sim or --dry-run: the real dog only leans in place.")
+        return 2
     sim = None
     if args.sim:
         from sim3d import SimLink
@@ -638,7 +686,7 @@ def main(argv=None) -> int:
     elif args.dry_run:
         dog = PrintDog()
     else:
-        dog = XgoLink(net.pi_url, timeout_s=1.0)
+        dog = real = InPlaceDog(XgoLink(net.pi_url, timeout_s=1.0))
         stats = dog.read()
         if not stats.get("ok"):
             print(f"The dog's server isn't answering at {net.pi_url}. Start the dog first "
@@ -664,7 +712,10 @@ def main(argv=None) -> int:
             dog = TeeDog(dog, shadow)
         mode = "sim" if args.sim else "dry-run" if args.dry_run else "dog"
         ui = GestureUI(reader, controller, sim or shadow, mode, flip_roll=args.flip_roll,
-                       port=args.port)
+                       port=args.port, real=real,
+                       camera="The dog's camera" if args.source == "dog" else
+                       "This Mac's camera" if args.source == "webcam" or args.source.isdigit()
+                       else "A video")
         url = ui.start()
         shows.append(ui)
 

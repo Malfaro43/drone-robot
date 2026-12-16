@@ -244,3 +244,152 @@ def test_recogniser_reads_photos(photo, gesture) -> None:
     finally:
         reader.close()
     assert reading is not None and reading.gesture == gesture and reading.score > hg.MIN_SCORE
+
+
+def test_in_place_dog_refuses_any_walking_or_turning() -> None:
+    dog = FakeDog()
+    safe = hg.InPlaceDog(dog)
+    assert not safe.write(walk=8)["ok"] and not safe.write(yaw=20)["ok"]
+    assert safe.write(0, 0)["ok"] and safe.tilt(5, -3)["ok"]
+    assert dog.sent == [("stop",), ("tilt", 5, -3)] and safe.refused == 2
+
+
+def test_walk_is_refused_for_the_real_dog(capsys) -> None:
+    assert hg.main(["--walk", "--pi", "http://127.0.0.1:9", "--no-ui"]) == 2
+    assert "only leans in place" in capsys.readouterr().out
+
+
+@pytest.fixture
+def fake_pi():
+    """A fake Pi: its camera stream shows a thumb up, /stats reads a simulated dog, and
+    POST /command goes through the Pi's own parser into it. Yields (url, bodies, link)."""
+
+    import json
+    import time
+
+    pytest.importorskip("mediapipe")
+    cv2 = pytest.importorskip("cv2")
+    if not hg.MODEL.exists():
+        pytest.skip("models/gesture_recognizer.task not downloaded")
+    from sim3d import SimLink
+
+    jpeg = cv2.imencode(".jpg", cv2.imread(str(TESTDATA / "thumb_up.jpg")))[1].tobytes()
+    link, bodies, done = SimLink(), [], threading.Event()
+
+    class Pi(BaseHTTPRequestHandler):
+        def _json(self, payload):
+            body = json.dumps(payload).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def do_GET(self):
+            if self.path == "/stats":
+                return self._json(link.read())
+            self.send_response(200)
+            self.send_header("Content-Type", "multipart/x-mixed-replace; boundary=frame")
+            self.end_headers()
+            try:
+                while not done.is_set():
+                    self.wfile.write(mjpeg([jpeg]))
+                    time.sleep(0.05)
+            except OSError:
+                pass
+
+        def do_POST(self):
+            body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            bodies.append(body)
+            self._json(link._command(body))
+
+        def log_message(self, *args):
+            pass
+
+    pi = ThreadingHTTPServer(("127.0.0.1", 0), Pi)
+    pi.daemon_threads = True
+    threading.Thread(target=pi.serve_forever, daemon=True).start()
+    try:
+        yield f"http://127.0.0.1:{pi.server_port}", bodies, link
+    finally:
+        done.set()
+        pi.shutdown()
+
+
+def free_port() -> int:
+    import socket
+
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+def assert_only_leaned_and_ended_level(bodies, link) -> None:
+    assert bodies and all("tilt" in b or (b["walk"] == 0 and b["yaw"] == 0) for b in bodies)
+    assert any("tilt" in b and b["tilt"]["pitch"] > 0 for b in bodies)      # nose up happened
+    assert bodies[-1] == {"tilt": {"roll": 0.0, "pitch": 0.0}}
+    assert link.board.walk == 0 and (link.board.x, link.board.y) == (0.0, 0.0)
+
+
+def test_real_dog_end_to_end_only_leans_and_stops_from_the_page(fake_pi) -> None:
+    """The whole real-dog path: the dog's camera shows a thumb up, the page shows it and
+    what the dog reports, and the page's Stop button ends it."""
+
+    import json
+    import time
+    import urllib.request
+
+    url, bodies, link = fake_pi
+    page = f"http://127.0.0.1:{free_port()}"
+    result = {}
+    argv = ["--pi", url, "--port", page.rsplit(":", 1)[1], "--no-browser"]
+    runner = threading.Thread(target=lambda: result.update(code=hg.main(argv)), daemon=True)
+    runner.start()
+    state = None
+    for _ in range(100):                                     # up to 10 s for nose up
+        time.sleep(0.1)
+        try:
+            state = json.load(urllib.request.urlopen(f"{page}/state", timeout=1))
+        except OSError:
+            continue
+        if state["action"] == "nose up" and state["real"]:
+            break
+    assert state and state["mode"] == "dog" and state["action"] == "nose up"
+    assert state["camera"] == "The dog's camera"
+    assert state["real"]["ok"] and state["real"]["battery"] == 100
+    assert not any(row["walk"] for row in state["gestures"])  # no walking on the page
+    stop = urllib.request.Request(f"{page}/stop", data=b"", method="POST",
+                                  headers={"Origin": page})
+    assert json.load(urllib.request.urlopen(stop, timeout=2))["ok"]
+    runner.join(10)
+    assert result.get("code") == 0
+    assert_only_leaned_and_ended_level(bodies, link)
+
+
+@pytest.mark.parametrize("sig", ["SIGINT", "SIGTERM"])
+def test_ctrl_c_or_terminate_levels_the_dog_even_from_a_background_job(fake_pi, sig) -> None:
+    """Started with Ctrl+C ignored (as a background job is), Ctrl+C and the console's
+    terminate step still stop the script the clean way: the dog ends level."""
+
+    import os
+    import signal
+    import subprocess
+    import time
+
+    url, bodies, link = fake_pi
+    script = Path(__file__).resolve().parent / "hand_gestures.py"
+    proc = subprocess.Popen(
+        [sys.executable, str(script), "--pi", url, "--port", str(free_port()), "--no-browser"],
+        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        preexec_fn=lambda: signal.signal(signal.SIGINT, signal.SIG_IGN))
+    try:
+        deadline = time.time() + 20
+        while time.time() < deadline and not any(
+                "tilt" in b and b["tilt"]["pitch"] > 0 for b in bodies):
+            time.sleep(0.1)
+        os.kill(proc.pid, getattr(signal, sig))
+        assert proc.wait(timeout=10) == 0
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+    assert_only_leaned_and_ended_level(bodies, link)

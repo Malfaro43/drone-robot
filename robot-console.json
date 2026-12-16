@@ -430,7 +430,7 @@
       "id": "hand-gestures",
       "title": "Dog follows hand gestures",
       "group": "Dog",
-      "description": "Show the dog's camera your hand. A page shows the hand and what the dog should be doing.",
+      "description": "The dog leans in place to follow your hand, seen through its own camera. Never walks. A page shows the camera and a Stop button.",
       "run": [
         "scripts/dog/hand_gestures.py"
       ],
@@ -446,11 +446,6 @@
       ],
       "long_running": true,
       "args": [
-        {
-          "name": "walk",
-          "type": "bool",
-          "label": "Let it walk (point up: forward, victory: back)"
-        },
         {
           "name": "flip-roll",
           "type": "bool",

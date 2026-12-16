@@ -77,6 +77,9 @@ button { font: inherit; cursor: pointer; border-radius: 7px; padding: 0.4em 1.1e
              transform-origin: left; transform: scaleX(0); transition: transform 0.12s linear; }
 .hold { grid-column: 1 / -1; display: grid; grid-template-columns: auto 1fr; gap: 10px; align-items: center; font-size: 0.9rem; color: var(--muted); }
 .walking { color: var(--go); font-weight: 600; }
+.reports { grid-column: 1 / -1; font-size: 0.9rem; color: var(--muted); }
+.reports b { font-family: var(--mono); font-weight: 500; color: var(--ink); }
+.reports.bad { color: var(--stop); }
 
 /* gestures and messages */
 .lower { display: grid; grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr); gap: 14px; }
@@ -144,6 +147,7 @@ tr.seen td:first-child::after { content: " · seen"; color: var(--accent); font-
       <div class="hold" id="hold" hidden><span id="hold-name"></span><div class="bar"><i id="hold-bar"></i></div></div>
       <span class="label">Lean</span><div class="gauge" id="lean-g"><i></i></div><span class="value" id="lean">–</span>
       <span class="label">Nose</span><div class="gauge" id="nose-g"><i></i></div><span class="value" id="nose">–</span>
+      <p class="reports" id="reports" hidden></p>
     </div>
   </section>
 </main>
@@ -168,7 +172,7 @@ const DOES = {
 };
 const MODES = {
   sim: ["Simulated dog", "Doing what your gestures say"],
-  dog: ["Real dog", "What the dog should be doing"],
+  dog: ["Real dog", "What the dog should be doing · leans in place only"],
   "dry-run": ["Dry run", "Nothing is sent to the dog"],
 };
 
@@ -208,12 +212,28 @@ function drawTable(s) {
   }
 }
 
+function drawReports(real) {
+  const el = $("reports");
+  el.hidden = !real;
+  if (!real) return;
+  el.classList.toggle("bad", !real.ok);
+  if (!real.ok) {
+    el.textContent = "Can't read the dog: " + real.error;
+    return;
+  }
+  const num = (v, unit) => (v === null || v === undefined) ? "–" :
+    (v > 0 ? "+" : "") + Number(v).toFixed(0) + unit;
+  el.replaceChildren("Dog reports roll ", Object.assign(document.createElement("b"), { textContent: num(real.roll, "°") }),
+                     ", pitch ", Object.assign(document.createElement("b"), { textContent: num(real.pitch, "°") }),
+                     " · battery ", Object.assign(document.createElement("b"), { textContent: num(real.battery, "%").replace("+", "") }));
+}
+
 function draw(s) {
   const [mode, note] = MODES[s.mode] || MODES.sim;
   $("mode").textContent = mode;
   $("dog-note").textContent = note;
   $("status").textContent = `Running · ${s.fps.toFixed(0)} fps`;
-  $("cam-note").textContent = s.flip_roll ? "lean flipped" : "";
+  $("cam-note").textContent = s.camera + (s.flip_roll ? " · lean flipped" : "");
 
   const h = s.hand;
   $("gesture").textContent = h ? h.name : "No hand";
@@ -247,6 +267,7 @@ function draw(s) {
     $("hold-bar").style.transform = `scaleX(${p.progress})`;
   }
   drawTable(s);
+  drawReports(s.real);
 
   const ev = s.events;
   if (!ev.length) {
